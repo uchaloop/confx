@@ -1,6 +1,7 @@
 package confx_test
 
 import (
+	"context"
 	"reflect"
 	"testing"
 
@@ -48,5 +49,49 @@ func TestMakeModuleOption(t *testing.T) {
 	manifest, err := confx.New(option).Manifest()
 	if err != nil || len(manifest.Configs) != 1 {
 		t.Fatalf("unexpected manifest: %+v err=%v", manifest, err)
+	}
+}
+
+func TestNamedConfigAdaptersPreserveNames(t *testing.T) {
+	type config struct {
+		Name string
+	}
+
+	for _, test := range []struct {
+		name string
+		tag  string
+	}{
+		{name: "primary", tag: `name:"primary"`},
+		{name: `service\backend`, tag: `name:"service\\backend"`},
+		{name: `service"db`, tag: `name:"service\"db"`},
+		{name: "line\nfeed", tag: `name:"line\nfeed"`},
+		{name: `db" group:"other`, tag: `name:"db\" group:\"other"`},
+	} {
+		for _, adapter := range []string{"ProvideNamed", "FromHandleNamed"} {
+			t.Run(adapter+"/"+test.name, func(t *testing.T) {
+				engine := confmaker.EngineFunc(func(_ context.Context, req confmaker.LoadRequest) error {
+					req.Target.(*config).Name = req.Name
+					return nil
+				})
+				options := fx.Options(confx.Module(confmaker.WithEngine(engine)), confx.ProvideNamed[config](test.name))
+				if adapter == "FromHandleNamed" {
+					loader := confmaker.MakeLoader(confmaker.WithEngine(engine))
+					options = fx.Options(confx.FromLoader(loader), confx.FromHandleNamed(loader.Register[config](test.name)))
+				}
+
+				var got config
+				app := fx.New(
+					fx.NopLogger,
+					options,
+					fx.Invoke(fx.Annotate(func(c config) { got = c }, fx.ParamTags(test.tag))),
+				)
+				if err := app.Err(); err != nil {
+					t.Fatal(err)
+				}
+				if got.Name != test.name {
+					t.Fatalf("wrong config injected: got %q, want %q", got.Name, test.name)
+				}
+			})
+		}
 	}
 }

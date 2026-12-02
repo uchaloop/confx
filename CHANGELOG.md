@@ -4,7 +4,21 @@ All notable changes to this module are documented in this file.
 
 Entries are grouped by version and change type, with the newest version first.
 
-## [Unreleased]
+## [0.8.1] - Unreleased
+
+### Changed
+
+- Updated confmaker/v2 to v2.2.1 in the adapter, engine examples and secret
+  integration, including its text and JSON codec fixes.
+
+### Removed
+
+- Removed the utilfx dependency; registration groups now use Fx annotations directly.
+
+### Fixed
+
+- Fixed name escaping in `ProvideNamed` and `FromHandleNamed` for custom-engine
+  names containing quotes, backslashes or control characters.
 
 ## [0.8.0] - 2026-11-17
 
@@ -192,4 +206,4 @@ Entries are grouped by version and change type, with the newest version first.
 
 [0.7.0]: https://github.com/uchaloop/confx/compare/v0.6.2...v0.7.0
 [0.8.0]: https://github.com/uchaloop/confx/compare/v0.7.0...v0.8.0
-[Unreleased]: https://github.com/uchaloop/confx/compare/v0.8.0...HEAD
+[0.8.1]: https://github.com/uchaloop/confx/compare/v0.8.0...HEAD

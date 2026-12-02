@@ -11,9 +11,11 @@ configuration engines, validation and diagnostics; the adapter owns wiring them 
 ## Installation
 
 Requires **Go 1.27.0 or later**. The command below installs the latest stable release.
-This README describes the current branch; for a pinned release, use its tagged documentation.
-The prepared v0.8.0 release requires confmaker/v2 v2.2.0 for default type prefixes.
-It changes the `Provide` signature; see [the migration notes](CHANGELOG.md#080---2026-11-17).
+This README describes the current branch, including the fixes prepared for v0.8.1;
+for a pinned release, use its tagged documentation.
+The current branch requires confmaker/v2 v2.2.1, including its text and JSON codec fixes.
+Version v0.8.0 introduced default type prefixes and changed the `Provide` signature;
+see [the migration notes](CHANGELOG.md#080---2026-11-17).
 
 ```sh
 go get github.com/uchaloop/confx@latest
@@ -203,7 +205,7 @@ An instance name, an ENV prefix and an Fx tag serve different purposes:
 |---|---|---|
 | Instance name | Explicit name, or inferred type prefix for default registration | Core registration identity and diagnostics |
 | ENV prefix (built-in engine) | Type prefix composed with the name, or WithPrefix | Variable lookup |
-| Fx name tag | ProvideNamed only | Select a named dependency |
+| Fx name tag | ProvideNamed or FromHandleNamed | Select a named dependency |
 
 With the built-in engine, a type can declare its default prefix:
 

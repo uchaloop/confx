@@ -4,6 +4,37 @@ Keep changes focused on the thin Fx adapter. Configuration loading rules and
 engine contracts belong in confmaker. Update examples and GoDoc when public
 behavior changes, and describe the change and its verification in the pull request.
 
+## Source map
+
+The root package groups related responsibilities in four source files:
+
+| File | Responsibility |
+| --- | --- |
+| [doc.go](doc.go) | Package overview, usage and public contracts. |
+| [confx.go](confx.go) | Loader modules, registrations, external handles and typed Fx injection. |
+| [composition.go](composition.go) | MakeModule, Runtime, option metadata and composition checks. |
+| [app.go](app.go) | App options, manifests, CLI handling and process startup. |
+
+Start with `doc.go`, then read `confx.go` for direct Fx integration.
+Continue with `composition.go` and `app.go` for declarative applications and
+configuration descriptions.
+
+Tests follow the same responsibilities:
+
+- `confx_test.go`, `handle_test.go` and `prefix_test.go` cover registration,
+  external loader ownership, names and ENV prefixes.
+- `engine_test.go` covers custom engines and diagnostic forwarding.
+- `composition_test.go` covers option inspection, Fx scopes and concurrent reuse.
+- `app_test.go` covers App settings, manifests and default evaluation.
+- `app_run_test.go` keeps CLI and subprocess checks together.
+- `app_integration_test.go` checks the public API against ordinary Fx and verifies
+  named adapters, including escaped names.
+- `example_test.go` contains runnable public examples.
+
+Keep internal tests in `package confx` and public API tests in `package confx_test`.
+The `integration/secret` and `examples/engines` directories remain separate
+modules with their own dependencies; root `go test ./...` does not include them.
+
 ## Branches and commits
 
 Use descriptive branches such as `feat/custom-engine`, `fix/registration` or

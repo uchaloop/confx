@@ -9,9 +9,6 @@ import (
 	"go.uber.org/fx"
 )
 
-// Tests pass their environment through confmaker.WithEnv and run in parallel,
-// except those that count SetDefaults calls in a shared counter.
-
 type loaderConfig struct {
 	Host string `env:"HOST,notEmpty"`
 }

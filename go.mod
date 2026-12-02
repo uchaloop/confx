@@ -3,8 +3,7 @@ module github.com/uchaloop/confx
 go 1.27.0
 
 require (
-	github.com/uchaloop/confmaker/v2 v2.2.0
-	github.com/uchaloop/utilfx v0.2.0
+	github.com/uchaloop/confmaker/v2 v2.2.1
 	go.uber.org/fx v1.24.0
 )
 
