@@ -134,3 +134,81 @@ func TestAppManifestPreflight(t *testing.T) {
 		)
 	}
 }
+
+func TestOptionsIsolationAndLoaderReuse(t *testing.T) {
+	base := New(MakeModule("server", Provide[config]("server"))).WithManifestOptions()
+	first := base.WithOptions(confmaker.WithEnv(map[string]string{"SERVER_PORT": "1"}))
+	second := base.WithOptions(confmaker.WithEnv(map[string]string{"SERVER_PORT": "2"}))
+	if len(base.loaderOptions) != 0 {
+		t.Fatal("mutated base")
+	}
+	for _, item := range []struct {
+		m    *App
+		want int
+	}{{m: first, want: 1}, {m: second, want: 2}, {m: first, want: 1}} {
+		var got config
+		app := fx.New(fx.NopLogger, item.m.FX(), fx.Populate(&got))
+		if app.Err() != nil || got.Port != item.want {
+			t.Fatalf("%v %+v", app.Err(), got)
+		}
+	}
+}
+
+func TestCustomEngineManifestDoesNotCallEngine(t *testing.T) {
+	calls := 0
+	engine := confmaker.EngineFunc(func(context.Context, confmaker.LoadRequest) error {
+		calls++
+
+		return nil
+	})
+
+	modules := New(
+		MakeModule("server", Provide[config]("server")),
+	).WithManifestOptions().WithOptions(confmaker.WithEngine(engine))
+	_, err := modules.Manifest()
+	if !errors.Is(err, confmaker.ErrManifestUnsupported) || calls != 0 {
+		t.Fatalf("%v calls=%d", err, calls)
+	}
+}
+
+var defaultsCalls int
+
+type defaultConfig struct {
+	Port int `env:"PORT"`
+}
+
+func (c *defaultConfig) SetDefaults() {
+	defaultsCalls++
+	c.Port = 8080
+}
+
+func TestManifestDefaultsAreExplicit(t *testing.T) {
+	defaultsCalls = 0
+	modules := New(MakeModule("server", Provide[defaultConfig]("server"))).WithManifestOptions()
+	if _, err := modules.Manifest(); err != nil {
+		t.Fatal(err)
+	}
+	if defaultsCalls != 0 {
+		t.Fatal("schema executed defaults")
+	}
+
+	result, err := modules.Manifest(confmaker.IncludeDefaults())
+	if err != nil || defaultsCalls != 1 || result.Configs[0].Variables[0].Default.Text != "8080" {
+		t.Fatalf(
+			"%+v %v calls=%d",
+			result,
+			err,
+			defaultsCalls,
+		)
+	}
+}
+
+func TestManifestDoesNotValidateLoadOnlyOptions(t *testing.T) {
+	modules := New(MakeModule("server", Provide[config]("server"))).WithManifestOptions().WithOptions(nil)
+	if _, err := modules.Manifest(); err != nil {
+		t.Fatal(err)
+	}
+	if app := fx.New(fx.NopLogger, modules.FX()); app.Err() == nil {
+		t.Fatal("load must reject nil option")
+	}
+}

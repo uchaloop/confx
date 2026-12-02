@@ -7,16 +7,15 @@ import (
 	"slices"
 
 	"github.com/uchaloop/confmaker/v2"
-	"github.com/uchaloop/utilfx"
 	"go.uber.org/fx"
 )
 
 // ErrLoaderIsNil means FromLoader was called without a loader.
 var ErrLoaderIsNil = errors.New("loader is nil")
 
-// registrarGroup is the value group that carries each Provide's registration to
-// Module.
-const registrarGroup = "confx_registrars"
+// registrarGroup is the Fx tag shared by registration providers and Module's
+// group consumer.
+const registrarGroup = `group:"confx_registrars"`
 
 // optionalRegistry lets a registration see that Module is missing and say so.
 const optionalRegistry = `optional:"true"`
@@ -110,7 +109,7 @@ func makeModule(makeLoader func() *confmaker.Loader, mode registrationMode) fx.O
 
 				return r, errors.Join(errs...)
 			},
-			fx.ParamTags(utilfx.GroupTag(registrarGroup)),
+			fx.ParamTags(registrarGroup),
 		)),
 		fx.Invoke(func(r *registry) error { return r.loader.Load() }),
 	)
@@ -153,7 +152,7 @@ func ProvideNamed[T any](name string, opts ...confmaker.ConfigOption) fx.Option 
 		return invalidDeclaration(errors.New("an instance name is required"))
 	}
 
-	return provide[T](name, opts, utilfx.NameTag(name))
+	return provide[T](name, opts, fmt.Sprintf("name:%q", name))
 }
 
 func invalidDeclaration(err error) fx.Option {
@@ -169,7 +168,7 @@ func provide[T any](name string, opts []confmaker.ConfigOption, tag string) fx.O
 	key := new(handleKey)
 
 	option := fx.Options(
-		utilfx.Grouped(registrarGroup, func() registrar {
+		fx.Provide(fx.Annotate(func() registrar {
 			return registrar{
 				mode: providedConfigs,
 				register: func(r *registry) error {
@@ -185,7 +184,7 @@ func provide[T any](name string, opts []confmaker.ConfigOption, tag string) fx.O
 					return nil
 				},
 			}
-		}),
+		}, fx.ResultTags(registrarGroup))),
 		provideHandleValue[T](key, tag),
 	)
 
@@ -225,4 +224,55 @@ func loadConfigValue[T any](r *registry, key *handleKey) (T, error) {
 	}
 
 	return r.handles[key].(*confmaker.Handle[T]).Value()
+}
+
+// ErrHandleIsNil means a handle adapter was called without a handle.
+var ErrHandleIsNil = errors.New("handle is nil")
+
+// FromHandle provides an existing registration as an untagged T. FromLoader
+// must reference its owner. No second registration is made. Nil, zero and foreign
+// handles fail app construction before loading the application's configs.
+// A nil handle produces [ErrHandleIsNil] in fx.App.Err.
+func FromHandle[T any](handle *confmaker.Handle[T]) fx.Option {
+	return standaloneOption{optionBridge: fromHandle(handle, "")}
+}
+
+// FromHandleNamed provides an existing registration with its registration name
+// as the Fx name tag. WithPrefix does not affect this name. FromLoader is required.
+// A nil handle produces [ErrHandleIsNil] in fx.App.Err.
+func FromHandleNamed[T any](handle *confmaker.Handle[T]) fx.Option {
+	if handle == nil {
+		return standaloneOption{optionBridge: fx.Error(ErrHandleIsNil)}
+	}
+
+	return standaloneOption{optionBridge: fromHandle(handle, fmt.Sprintf("name:%q", handle.Name()))}
+}
+
+func fromHandle[T any](handle *confmaker.Handle[T], tag string) fx.Option {
+	if handle == nil {
+		return fx.Error(ErrHandleIsNil)
+	}
+
+	key := new(handleKey)
+
+	return fx.Options(
+		fx.Provide(fx.Annotate(func() registrar {
+			return registrar{
+				mode: externalHandles,
+				check: func(r *registry) error {
+					if !handle.BelongsTo(r.loader) {
+						return fmt.Errorf("config handle %q is not registered with the supplied loader", handle.Name())
+					}
+
+					return nil
+				},
+				register: func(r *registry) error {
+					r.handles[key] = handle
+
+					return nil
+				},
+			}
+		}, fx.ResultTags(registrarGroup))),
+		provideHandleValue[T](key, tag),
+	)
 }
