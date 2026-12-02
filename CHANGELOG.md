@@ -4,7 +4,7 @@ All notable changes to this module are documented in this file.
 
 Entries are grouped by version and change type, with the newest version first.
 
-## [0.8.1] - Unreleased
+## [0.8.1] - 2026-12-02
 
 ### Changed
 
