@@ -1,0 +1,34 @@
+Feature: Retrying a shutdown request after Shutdown returns an error
+
+  Scenario: Without an error handler, a retry requires a new observation
+    Given primary has a one-minute unavailability threshold and no error handler
+    And Shutdown returned an error after one minute of continuous unavailability
+    When another minute passes without observations
+    Then the shutdown request count remains at one
+    When a new check confirms the same ongoing outage
+    Then the rule makes a second shutdown request
+
+  Scenario: The handler receives the original error from each failed attempt
+    Given the rule for primary uses WithShutdownErrorHandler
+    When three successive checks confirm unavailability beyond the threshold
+    And Shutdown returns error A, then error B, then succeeds
+    Then the handler receives the original errors A and B once each in order
+    And the successful attempt does not invoke the handler
+
+  Scenario: Recovery resets the time counted toward the threshold
+    Given the threshold is one minute and the first shutdown attempt returned an error
+    When a check confirms that primary has recovered
+    And subsequent checks confirm a new outage lasting up to and including 59 seconds
+    Then the shutdown request count remains at one
+    When a check confirms the new outage has lasted exactly one minute
+    Then the rule makes a second shutdown request
+
+  Scenario: Another rule can request shutdown successfully while the handler is busy
+    Given Shutdown returned an error for primary and its error handler is still running
+    When replica confirms an outage at its threshold
+    Then the rule for replica successfully requests shutdown before the handler for primary returns
+
+  Scenario: A successful retry ends shutdown attempts by all rules for the current run
+    Given the first request during a primary outage returned an error and the retry succeeded
+    When primary and replica each confirm unavailability again at their respective thresholds
+    Then the total shutdown request count for this run remains at two

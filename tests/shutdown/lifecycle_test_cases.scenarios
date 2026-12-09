@@ -1,0 +1,83 @@
+Feature: The Fx lifecycle of ShutdownModule and StopOnUnavailable
+
+  # TestStopOnUnavailable
+  Scenario: Building the application and describing the rule leave the watcher idle
+    Given the composition declares ShutdownModule and a rule for the named source primary
+    When the caller requests Manifest and builds an Fx application with that source
+    Then the manifest is empty, the application builds and WatchAvailability has not yet run
+    When the application completes Start successfully
+    Then one watcher starts for primary
+
+  # TestStopOnUnavailable
+  Scenario: Only confirmation from the selected source at the threshold triggers shutdown
+    Given the rule watches primary with a one-minute threshold and the graph also contains replica
+    When replica is unavailable for one minute and primary reports an outage one nanosecond short of a minute
+    Then Fx receives no shutdown request
+    When primary reports recovery with a zero unavailableSince and then reports a new outage
+    Then there is still no shutdown signal
+    When a completed check confirms that the new primary outage has lasted exactly one minute
+    Then app.Wait receives a signal with ExitCode 1
+
+  # TestInvalidShutdownRule
+  Scenario Outline: The graph build rejects an invalid rule
+    Given the rule's other dependencies are satisfied
+    When fx.New builds the graph under the condition <condition>
+    Then fx.App.Err reports <cause>
+
+    Examples:
+      | condition                                        | cause                         |
+      | the source is missing                            | missing source dependency     |
+      | only replica exists and the rule targets primary | missing named source primary  |
+      | ShutdownModule is missing                        | missing coordinator           |
+      | the threshold is zero                            | failureAfter must be positive |
+      | the threshold is negative                        | failureAfter must be positive |
+
+  # TestShutdownGate, TestTwoRulesShareOneGate, TestShutdownAcrossStarts
+  Scenario: Rules share one successful shutdown request per application start
+    Given two rules in one application receive observations that meet their thresholds
+    When both checks complete during the first Start cycle
+    Then the underlying Shutdowner runs exactly once
+    When the application starts again after Stop and both rules confirm unavailability
+    Then the second cycle makes one more request, bringing the total to two
+
+  # TestStaleShutdownRequest
+  Scenario: A stale or canceled request leaves the current cycle's shutdown available
+    Given the coordinator has started a new cycle
+    When a request arrives from the previous cycle and another arrives from the current cycle with a canceled context
+    Then the underlying Shutdowner never runs
+    When a request arrives from the current cycle with an active context
+    Then the underlying Shutdowner runs once
+
+  # TestStopWaitsForAvailabilityWatcher
+  Scenario Outline: Stop cancels the watcher and waits for it to exit within the Stop context
+    Given the source has started WatchAvailability and waits for permission to exit after cancellation
+    When the application calls Stop and the source observes its context cancellation
+    Then Stop remains pending until the source exits or the deadline expires
+    When <event>
+    Then <result>
+
+    Examples:
+      | event                                                  | result                                     |
+      | the source exits before the deadline                   | Stop succeeds                              |
+      | the deadline expires while the source is still running | errors.Is matches context.DeadlineExceeded |
+
+  # TestRestartAfterSkippedRuleStop
+  Scenario Outline: Start stops the old watcher after a skipped stop hook
+    Given an earlier hook canceled the Stop context and the old watcher is still active
+    When the next Start cancels the old watcher
+    And <event>
+    Then <result>
+
+    Examples:
+      | event                                               | result                                                           |
+      | the source exits before the Start deadline          | a second watcher starts and can request shutdown                 |
+      | the source remains blocked until the Start deadline | Start returns DeadlineExceeded without starting a second watcher |
+
+  # TestShutdownModuleSerializesDirectCalls
+  Scenario: ShutdownModule serializes direct Shutdowner calls and preserves their results
+    Given two clients have received the decorated fx.Shutdowner and the underlying handler is blocking the first call
+    When the second client calls Shutdown before the first call completes
+    Then the second call waits to enter the underlying handler
+    When the first call is released
+    Then both requests reach the underlying handler with their respective options
+    And the client whose call returned the sentinel error can identify it with errors.Is

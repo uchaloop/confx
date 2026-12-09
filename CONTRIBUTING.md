@@ -1,52 +1,63 @@
 # Contributing
 
 Keep changes focused on the thin Fx adapter. Configuration loading rules and
-engine contracts belong in confmaker. Update examples and GoDoc when public
+ENV schema contracts belong in confmaker. Update examples and GoDoc when public
 behavior changes, and describe the change and its verification in the pull request.
 
 ## Source map
 
-The root package groups related responsibilities in four source files:
+The root package groups related responsibilities in these source files:
 
 | File | Responsibility |
 | --- | --- |
 | [doc.go](doc.go) | Package overview, usage and public contracts. |
 | [confx.go](confx.go) | Loader modules, registrations, external handles and typed Fx injection. |
 | [composition.go](composition.go) | MakeModule, Runtime, option metadata and composition checks. |
-| [app.go](app.go) | App options, manifests, CLI handling and process startup. |
+| [manifest.go](manifest.go) | Offline manifests and optional CLI handling. |
+| [shutdown.go](shutdown.go) | Optional Fx shutdown rules for observable dependencies. |
 
 Start with `doc.go`, then read `confx.go` for direct Fx integration.
-Continue with `composition.go` and `app.go` for declarative applications and
+Continue with `composition.go` and `manifest.go` for declarative applications and
 configuration descriptions.
 
 Tests follow the same responsibilities:
 
-- `confx_test.go`, `handle_test.go` and `prefix_test.go` cover registration,
-  external loader ownership, names and ENV prefixes.
-- `engine_test.go` covers custom engines and diagnostic forwarding.
+- `confx_test.go` and `handle_test.go` cover registration and external loader ownership.
+- `prefix_test.go` checks instance prefixes and shared ENV fields for named
+  registrations through both providers and external handles.
+- `env_test.go` covers load diagnostics and reuse of modules across Fx applications.
 - `composition_test.go` covers option inspection, Fx scopes and concurrent reuse.
-- `app_test.go` covers App settings, manifests and default evaluation.
-- `app_run_test.go` keeps CLI and subprocess checks together.
-- `app_integration_test.go` checks the public API against ordinary Fx and verifies
-  named adapters, including escaped names.
+- `manifest_test.go` covers manifests and default evaluation.
+- `describe_test.go` checks CLI outcomes and output errors.
+- `adapter_integration_test.go` checks public module declarations and verifies
+  named adapters, including rejection of invalid names.
 - `example_test.go` contains runnable public examples.
 
 Keep internal tests in `package confx` and public API tests in `package confx_test`.
-The `integration/secret` and `examples/engines` directories remain separate
-modules with their own dependencies; root `go test ./...` does not include them.
+See [Secret integration tests](#secret-integration-tests) for coverage with real secret types.
 
 ## Branches and commits
 
-Use descriptive branches such as `feat/custom-engine`, `fix/registration` or
+Use descriptive branches such as `feat/shared-fields`, `fix/registration` or
 `docs/examples`. Start commit subjects with the full source branch name, a colon
 and a short English description. Use `release/x.y.z` only for release preparation.
 Confx has independent v0.x versioning; core versions do not determine its tag.
 
 ## Verification
 
-Run `go test -race ./...` and `go vet ./...`. A local workspace may connect
-unpublished sibling libraries; do not commit workspace files or local replacements.
-Before release, verify with `GOWORK=off` against the published dependencies.
+During development, a local workspace can supply unpublished sibling libraries.
+Keep developer-specific paths out of version control.
+
+Before release, run the CI checks against published dependencies from the repository root:
+
+```sh
+GOWORK=off go mod tidy -diff
+GOWORK=off go build ./...
+GOWORK=off go vet ./...
+GOWORK=off go test -race ./...
+```
+
+Keep the module checksums in `go.sum` up to date.
 
 ## Changelog style
 
@@ -77,46 +88,44 @@ Use the same format in confmaker, confx and secret:
 Example before publication:
 
 ```markdown
-## [2.0.0] - Unreleased
+## [Unreleased]
 
 ### Added
 
-- Added support for application-provided configuration engines.
+- Added support for shared ENV fields in named Fx registrations.
 
 ### Changed
 
-- **Breaking:** Renamed `EnvOption` to `LoaderOption`; update option declarations.
+- **Breaking:** Changed manifest descriptions to skip default evaluation.
+  Use `confmaker.IncludeDefaults()` to include defaults.
 
-[2.0.0]: https://github.com/uchaloop/confmaker/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/uchaloop/confx/compare/v0.8.1...HEAD
 ```
 
 ## Secret integration tests
 
-The main module does not depend on secret. Real secret compatibility tests and
-its benchmark live in [integration/secret](integration/secret/README.md), a separate
-Go module. Run it explicitly; the root `go test ./...` does not include it.
-The integration module intentionally replaces confx with this checkout.
+The [integration tests](integration/secret/secret_test.go) exercise `secret.Secret` through
+providers and external handles. They cover diagnostic reports, manifest redaction
+and CLI output in ENV, Markdown and JSON. The root `go test -race ./...` command
+includes these tests.
+
+Run the [adapter startup benchmark](integration/secret/bench_test.go) from the root:
+
+```sh
+go test ./integration/secret -run '^$' -bench BenchmarkModuleStart
+```
 
 ## Code style
 
-The process entry point `confx.New` is an explicitly agreed naming exception.
 Use `Make…` / `make…` for other constructors, blank lines between logical steps and
 explicit multiline error checks. Use anonymous structs for one-use shapes;
 keep named types when reused or when they have methods. Format Go examples too.
 
-CI checks module files with `go mod tidy -diff`, builds, vets and runs race tests
-in both the root and `integration/secret` modules with `GOWORK=off`. Final release
-verification requires published dependencies and committed checksums for both modules.
+## Process entry point
 
-## Process entry exception
-
-`App.Run` is an explicitly agreed exception to Go convention 18 (libraries do
-not exit the process). Preserve `confx.New(...).Run()`: CLI errors exit with code
-1 and normal startup delegates signal handling, lifecycle and exit codes to
-`fx.App.Run`. Successful help/description returns without constructing Fx.
-Process exits skip caller defers. Applications that need to control cleanup and
-exit decisions must use `App.HandleCLI` and `App.FX` with a manual Fx lifecycle.
-This exception applies only to the process entry point, not other adapter APIs.
+Use fx.New with Module and explicit registrations. Call HandleDescribe before
+constructing Fx when the binary supports configuration descriptions. The caller
+owns CLI output, errors and process exit decisions.
 
 ## Composition contracts
 
@@ -124,11 +133,3 @@ Keep the original Fx module tree intact when adding composition features. Tests
 must cover private visibility, decorators, concurrent option reuse and strict
 manifest preflight. Never inspect Fx internal option types or call Option.String
 to discover declarations. Runtime is an explicit caller assertion, not a scanner.
-
-## Engine examples
-
-The separate examples/engines module contains runnable env/v11 and koanf + TOML
-applications. Check it explicitly with GOWORK=off using build, vet, race tests and
-go mod tidy -diff. Keep dependencies there; the root adapter must not depend on
-these decoders. Demonstrate Fx integration and native backend behavior, not a
-second implementation of confmaker's parsing contract.

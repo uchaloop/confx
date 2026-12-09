@@ -1,0 +1,64 @@
+Feature: Configuration module composition and Fx scope
+
+  # TestNestedManifestRunsNoApplicationCode, TestOpaqueOptionsRejectedBeforeDefaults
+  # are covered in tests/manifest. These scenarios cover the boundary between MakeModule and Runtime.
+
+  # TestPrivateVisibilityAndDecorate
+  Scenario: The parent module preserves the scope of Private and Decorate
+    Given the root provides root and the parent MakeModule adds a decorator and a private dependency
+    When consumers in the parent and child request both dependencies and the root requests only the value
+    Then the parent and child receive root/parent and the private dependency, and the root receives root
+    When a root consumer requests the private dependency
+    Then fx.New reports a missing dependency
+
+  # TestEmptyCompositionAndRuntimeScope
+  Scenario: Runtime preserves decorator scope when Fx runs
+    Given Runtime wraps a parent decorator and consumers in the child and a sibling module
+    When the caller requests Manifest
+    Then there are no registrations and no consumers run
+    When the caller passes the same composition to fx.New with the value root
+    Then the child receives root/parent and the sibling receives root
+
+  # TestMakeModuleAppliesOpaqueInvoke
+  Scenario: MakeModule runs a plain Fx option even when Manifest cannot describe it
+    Given MakeModule receives a plain fx.Invoke without Runtime
+    When the caller requests Manifest
+    Then errors.Is matches ErrOpaqueOption and the invocation does not run
+    When the caller passes the same module to fx.New
+    Then Invoke runs once and the application builds successfully
+
+  # TestNamedCompositionInjectsBothInstances
+  Scenario: The root can access named configurations from nested modules
+    Given the parent declares primary and the child declares replica with the environment prefix READ_
+    When a root consumer requests the configurations by their primary and replica Fx tags
+    Then it receives the values of PRIMARY_PORT and READ_PORT respectively
+
+  # TestInvalidCompositionOptions
+  Scenario Outline: Both Manifest and fx.New diagnose invalid nested options
+    Given MakeModule("child") contains <option>
+    When the caller requests Manifest and separately builds the application with fx.New
+    Then both errors identify <cause> and the location of the invalid option
+
+    Examples:
+      | option                                            | cause                                      |
+      | nil or a typed nil                                | nil in the module option list              |
+      | a zero-value moduleSpec                           | invalid module                             |
+      | Module, FromLoader, FromHandle or FromHandleNamed | standalone loader or handle option         |
+      | Runtime with nil after a valid option             | nil at index 1 in Runtime                  |
+      | Runtime with a direct provider or MakeModule      | configuration option inside Runtime        |
+      | Runtime with a direct loader or handle option     | configuration option inside Runtime        |
+      | Runtime containing an invalid nested Runtime      | the original cause from the nested Runtime |
+
+  # TestCompositionCopiesOptions
+  Scenario: Replacing an element in the original slice preserves the existing composition
+    Given MakeModule uses a slice containing the server registration and Runtime uses a slice containing an observable Invoke
+    When the caller replaces elements in the original slices after creating both options
+    Then Manifest still describes server in the original module
+    And the build uses the original configuration and Invoke, and the replacement Invoke never runs
+
+  # TestConcurrentCompositionReuse
+  Scenario: Two applications can use the same composition concurrently
+    Given a shared option combines Module with a report handler and MakeModule with the server registration
+    When two applications call fx.New concurrently with this option
+    Then both builds succeed and each load publishes one report containing SERVER_PORT
+    And changing a field in the first report preserves the original field in the second

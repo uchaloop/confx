@@ -1,0 +1,62 @@
+Feature: Building an offline manifest of declared registrations with confx.Manifest
+
+  # TestManifestSkipsDefaults
+  Scenario: Manifest skips default evaluation by default
+    Given the server registration sets Port through SetDefaults
+    When the application requests Manifest without options
+    Then the schema is built successfully without calling SetDefaults
+
+  # TestManifestIncludesExplicitDefaults
+  Scenario: IncludeDefaults includes the computed value
+    Given SetDefaults sets Port to 8080 for the only registration, server
+    When the application requests Manifest with IncludeDefaults
+    Then SetDefaults runs once
+    And the description of SERVER_PORT shows the default as the text 8080
+
+  # TestNestedManifestRunsNoApplicationCode
+  Scenario: The schema is available regardless of environment values or Fx startup
+    Given a nested module declares an integer field for SERVER_PORT
+    And SERVER_PORT has a nonnumeric value in the environment
+    And the composition contains an Fx constructor and invocation marked as Runtime
+    When the application requests Manifest
+    Then the manifest includes the registration and SERVER_PORT without a decoding error
+    And neither the Fx constructor nor the invocation runs
+
+  # TestManifestEmptyComposition
+  Scenario: An empty composition produces an empty manifest
+    Given the module list is empty
+    When the application requests Manifest
+    Then the call succeeds with zero registrations
+
+  # TestOpaqueOptionsRejectedBeforeDefaults
+  Scenario: An opaque option prevents a partial result
+    Given an opaque Fx option follows a valid registration in the nested module child
+    When the application requests Manifest with IncludeDefaults
+    Then the error matches ErrOpaqueOption and identifies the path to the option in child
+    And the manifest contains no registrations and SetDefaults never runs
+
+  # TestManifestNamedRegistrations
+  Scenario: Named instances retain their effective environment keys
+    Given primary and replica each declare a PORT field
+    And replica uses the prefix READ_
+    When the application requests Manifest
+    Then the manifest lists primary with PRIMARY_PORT and replica with READ_PORT
+
+  # TestManifestDuplicateRegistration
+  Scenario: Declaring a registration twice returns an error
+    Given the caller supplies the same module twice, registering the same type and name
+    When the application requests Manifest
+    Then the call returns a duplicate registration error
+
+  # integration/secret: TestHandleDescribeSecret
+  Scenario: IncludeDefaults redacts a secret default value
+    Given a registration contains a secret APP_TOKEN with a default value
+    When the application requests Manifest with IncludeDefaults
+    Then APP_TOKEN is marked secret and its default state is DefaultRedacted
+
+  # TestManifestDoesNotValidateLoadOnlyOptions
+  Scenario: A declaration can be described independently of the application's loader options
+    Given the server module contains a valid configuration declaration
+    When the application requests Manifest for that module
+    Then the description is built successfully
+    And a separate Fx build with the same module and an invalid nil loader option returns an error

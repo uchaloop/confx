@@ -4,6 +4,36 @@ All notable changes to this module are documented in this file.
 
 Entries are grouped by version and change type, with the newest version first.
 
+## [0.9.0] - 2026-12-09
+
+### Added
+
+- Added optional service shutdown rules with `ShutdownModule` and `StopOnUnavailable`. Failed requests retry on the next qualifying observation. Use `WithShutdownErrorHandler` to observe failed shutdown requests.
+- Added package functions `Manifest` and `HandleDescribe` for offline configuration descriptions.
+
+### Changed
+
+- **Breaking:** Adapter options, external loaders and handles now use confmaker/v3.
+- **Breaking:** Replaced type-derived ENV prefixes with base keys declared in field tags.
+  Named registrations prepend their instance prefix by default.
+- **Breaking:** Required a nonempty registration name for `FromHandleNamed`.
+- **Breaking:** Restricted nonempty registration names to lowercase ASCII letters,
+  digits and interior `_`, `-` or `.`.
+- Added support for shared fields on named registrations. Ordinary collections now use JSON.
+- Descriptions and field diagnostics use the v3 schema.
+- Offline descriptions skip default evaluation unless `confmaker.IncludeDefaults()` is supplied.
+
+### Removed
+
+- **Breaking:** Removed `confx.App` and `confx.New`.
+- **Breaking:** Removed support for `WithEngine`.
+
+### Fixed
+
+- `FromHandle` and `FromHandleNamed` now preserve `confmaker.ErrRegisteredAfterLoad`
+  in `fx.App.Err()` when a handle comes from a registration attempted after loading
+  started. Callers can detect it with `errors.Is`.
+
 ## [0.8.1] - 2026-12-02
 
 ### Changed
@@ -32,12 +62,9 @@ Entries are grouped by version and change type, with the newest version first.
 
 - Updated confmaker/v2 to v2.2.0 in the adapter, engine examples and secret integration.
 
-- **Breaking:** `Provide` now accepts zero or one string name. Migrate calls with
-  config options and function values with the old signature to `ProvideWithOptions`.
-  `Provide[T]("name")` and `ProvideNamed` keep their call syntax.
+- **Breaking:** `Provide` now accepts zero or one string name.
 - The updated built-in engine composes explicit instance names with a type's
-  optional prefix. Use `WithPrefix` to retain legacy ENV keys. Custom engines
-  still require explicit names and keep their lookup behavior.
+  optional prefix. Custom engines still require explicit names and keep their lookup behavior.
 - Reject multiple `Provide` names and empty `ProvideNamed` names consistently
   during Fx construction and offline declaration inspection.
 
@@ -53,8 +80,7 @@ Entries are grouped by version and change type, with the newest version first.
 ### Changed
 
 - **Breaking:** Changed `MakeModule` to return `fx.Option` and made its concrete
-  declaration type private. Update signatures returning `*confx.ModuleSpec` to
-  return `fx.Option`; construct modules through `MakeModule`.
+  declaration type private.
 - Unified composition in `App`, retaining lazy startup, diagnostics, nested Fx
   scopes and manual lifecycle support through `App.FX`.
 - Simplified documentation and examples to show root config declarations with
@@ -63,8 +89,7 @@ Entries are grouped by version and change type, with the newest version first.
 ### Removed
 
 - **Breaking:** Removed `Modules`, `MakeModules` and the exported `ModuleSpec`
-  type. Replace `MakeModules(...)` with `New(...).WithManifestOptions()` to keep
-  descriptions without defaults, or `New(...)` to include defaults.
+  type.
 
 ## [0.6.1] - 2026-11-04
 
@@ -206,4 +231,5 @@ Entries are grouped by version and change type, with the newest version first.
 
 [0.7.0]: https://github.com/uchaloop/confx/compare/v0.6.2...v0.7.0
 [0.8.0]: https://github.com/uchaloop/confx/compare/v0.7.0...v0.8.0
-[0.8.1]: https://github.com/uchaloop/confx/compare/v0.8.0...HEAD
+[0.8.1]: https://github.com/uchaloop/confx/compare/v0.8.0...v0.8.1
+[0.9.0]: https://github.com/uchaloop/confx/compare/v0.8.1...v0.9.0

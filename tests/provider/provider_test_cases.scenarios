@@ -1,0 +1,85 @@
+Feature: Registering configs with Module, Provide, ProvideWithOptions, and ProvideNamed
+
+  # TestDefaultPrefixProviders, TestProvidePrefixOverridePreservesInstanceName,
+  # TestProvideNamedTagsInstance, TestNamedConfigAdaptersPreserveNames
+  Scenario Outline: Registration name, resolved ENV key, and Fx tag are independent
+    Given the Host field has the tag env:"SERVICE_HOST,required"
+    And Module receives distinct values for the base, derived, and overridden keys through WithEnv
+    When the app uses <provider>
+    Then Manifest shows the name <name> and key <key>
+    And the consumer with <tag> receives the value from <key>
+
+    Examples:
+      | provider                                       | name    | key                  | tag            |
+      | Provide()                                      | ""      | SERVICE_HOST         | no tag         |
+      | Provide("")                                    | ""      | SERVICE_HOST         | no tag         |
+      | Provide("service")                             | service | SERVICE_SERVICE_HOST | no tag         |
+      | ProvideWithOptions("", WithPrefix("CUSTOM_"))  | ""      | CUSTOM_SERVICE_HOST  | no tag         |
+      | ProvideWithOptions("replica", WithPrefix(""))  | replica | SERVICE_HOST         | no tag         |
+      | ProvideNamed("replica")                        | replica | REPLICA_SERVICE_HOST | name:"replica" |
+      | ProvideNamed("replica", WithPrefix("CUSTOM_")) | replica | CUSTOM_SERVICE_HOST  | name:"replica" |
+      | ProvideNamed("replica", WithPrefix(""))        | replica | SERVICE_HOST         | name:"replica" |
+
+  # TestNamedENVRegistrations
+  Scenario Outline: Two named instances of one type resolve shared fields according to their registration options
+    Given primary and replica have fields tagged VALUE and COMMON,shared
+    And the environment contains distinct values for PRIMARY_VALUE, REPLICA_VALUE, PRIMARY_COMMON, REPLICA_COMMON, and COMMON
+    When both instances are provided through ProvideNamed <mode>
+    Then each named consumer gets its own instance's VALUE
+    And the COMMON values for primary and replica come from <sources>, respectively
+
+    Examples:
+      | mode                       | sources                           |
+      | with WithSharedFields()    | COMMON and COMMON                 |
+      | without WithSharedFields() | PRIMARY_COMMON and REPLICA_COMMON |
+
+  # TestProvideWithoutModuleFailsTheStart, TestModuleRegisteredTwiceFailsTheStart
+  Scenario Outline: fx.New reports loader wiring errors
+    Given <provider> is declared with a valid name and no application consumer
+    When the app includes <count> instances of Module
+    Then fx.App.Err identifies <cause>
+
+    Examples:
+      | provider           | count | cause                   |
+      | Provide            | 0     | a missing loader module |
+      | ProvideNamed       | 0     | a missing loader module |
+      | ProvideWithOptions | 0     | a missing loader module |
+      | Provide            | 2     | a duplicate Fx provider |
+
+  # TestModuleChecksAnUnusedConfig, TestDefaultPrefixUnusedConfigLoads
+  Scenario: App construction validates registrations without consumers
+    Given a required key is absent from the environment supplied to Module
+    When fx.New builds an app with a registration and no application Invoke
+    Then fx.App.Err reports the resolved ENV key
+
+  # TestModuleReportsDeclaredFields, TestModuleReportDoesNotDependOnRegistrationOrder
+  Scenario: Errors from multiple configs appear together in a stable order
+    Given one config is missing its required HOST and another has text instead of a number in PORT
+    When Fx builds the graph with the options in their original and reversed order
+    Then both loader errors identify the two resolved keys in the same order
+
+  # TestModuleLoadsOnceForEveryConsumer
+  Scenario: One registration is loaded once for two consumers
+    Given Module receives HOST through WithEnv and the config implements SetDefaults
+    When two consumers request the same registration
+    Then both receive the supplied value and SetDefaults runs exactly once
+
+  # TestProvideReusedAcrossAppsDoesNotShareValues
+  Scenario: Two apps can reuse one provider declaration
+    Given the same Provide option is reused and each app has its own Module and WithEnv
+    When both apps request the config using the same resolved key
+    Then each receives the value from its own environment
+
+  # TestProviderDeclarationErrors, TestNamedConfigAdaptersPreserveNames
+  Scenario Outline: Manifest and fx.App.Err both expose declaration errors
+    Given a module being described uses <declaration>
+    When Manifest is requested and an Fx graph is built separately with Module
+    Then both paths report <cause>
+
+    Examples:
+      | declaration                           | cause                       |
+      | Provide("one", "two")                 | at most one name is allowed |
+      | ProvideNamed("")                      | a name is required          |
+      | Provide("UPPER")                      | invalid registration name   |
+      | ProvideWithOptions("UPPER")           | invalid registration name   |
+      | ProvideNamed("UPPER", WithPrefix("")) | invalid registration name   |
