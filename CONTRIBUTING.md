@@ -133,21 +133,3 @@ Keep the original Fx module tree intact when adding composition features. Tests
 must cover private visibility, decorators, concurrent option reuse and strict
 manifest preflight. Never inspect Fx internal option types or call Option.String
 to discover declarations. Runtime is an explicit caller assertion, not a scanner.
-
-## Cross-module ping test
-
-Keep the confx and pgfx checkouts in sibling directories. The separate
-`integration/pgfx` module uses both local checkouts through its own
-`go.mod`. From the confx root, run:
-
-```sh
-cd integration/pgfx
-GOWORK=off go mod tidy -diff
-GOWORK=off go test -race ./...
-```
-
-The test connects the named primary ping monitor to the confx shutdown rule.
-A pgx hook fails connection attempts before dialing, so PostgreSQL is optional.
-CI checks out pgfx alongside confx. Its default ref is `main`; set the
-repository variable `PGFX_REF` to a compatible tag or commit to test a
-specific version. The pgfx checkout must include `PingModuleFor`.
