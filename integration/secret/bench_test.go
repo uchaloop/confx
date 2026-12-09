@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/uchaloop/confmaker/v2"
+	"github.com/uchaloop/confmaker/v3"
 	"github.com/uchaloop/confx"
 	"github.com/uchaloop/secret/v2"
 	"go.uber.org/fx"
@@ -22,14 +22,14 @@ type benchPool struct {
 }
 
 type benchConfig struct {
-	Host     string            `env:"HOST,notEmpty"`
-	Database string            `env:"DATABASE,notEmpty"`
+	Host     string            `env:"HOST,nonempty"`
+	Database string            `env:"DATABASE,nonempty"`
 	User     string            `env:"USER"`
 	Password secret.Secret     `env:"PASSWORD"`
 	AppName  string            `env:"APP_NAME"`
 	Brokers  []string          `env:"BROKERS"`
 	Labels   map[string]string `env:"LABELS"`
-	Pool     benchPool         `envPrefix:"POOL_"`
+	Pool     benchPool         `env:"prefix=POOL_"`
 }
 
 func (c *benchConfig) SetDefaults() {
@@ -48,7 +48,7 @@ func BenchmarkModuleStart(b *testing.B) {
 		for variable, value := range map[string]string{
 			"HOST": "localhost", "DATABASE": "test",
 			"USER": "app", "PASSWORD": "benchmark-secret", "APP_NAME": "worker",
-			"BROKERS": "a:9092,b:9092,c:9092", "LABELS": "env:test,team:core",
+			"BROKERS": `["a:9092","b:9092","c:9092"]`, "LABELS": `{"env":"test","team":"core"}`,
 			"POOL_MAX_CONNS": "20", "POOL_MIN_CONNS": "2", "POOL_MIN_IDLE_CONNS": "1",
 			"POOL_MAX_CONN_LIFETIME": "1h", "POOL_MAX_CONN_IDLE_TIME": "5m", "POOL_HEALTH_PERIOD": "30s",
 		} {

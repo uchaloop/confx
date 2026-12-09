@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/uchaloop/confmaker/v2"
+	"github.com/uchaloop/confmaker/v3"
 	"go.uber.org/fx"
 )
 
@@ -46,7 +46,7 @@ type registry struct {
 // distinct zero-sized values may compare equal.
 type handleKey struct{ _ byte }
 
-// Module loads the configs registered by [Provide] and [ProvideNamed] through
+// Module loads the configs registered by [Provide], [ProvideWithOptions] and [ProvideNamed] through
 // one confmaker.Loader per application, configured by opts. Loading happens once
 // during fx.New, when a constructor or invocation requests a config. Every
 // registration is checked, including unused configs. Loading errors reach
@@ -116,10 +116,9 @@ func makeModule(makeLoader func() *confmaker.Loader, mode registrationMode) fx.O
 }
 
 // Provide registers a config and provides it without an Fx tag. Zero or one
-// instance name is accepted. An omitted or empty name asks the built-in engine
-// to derive the identity and ENV prefix from T's EnvPrefix() string method.
-// Custom engines require an explicit name. Use [ProvideWithOptions] for options.
-// Install [Module] once with direct fx.New; [App.FX] installs it automatically.
+// instance name is accepted. An omitted or empty name reads base ENV keys.
+// Use [ProvideWithOptions] for registration options.
+// Install [Module] once in fx.New.
 // FromLoader cannot be mixed with Provide. Loading happens during fx.New even
 // when no constructor consumes the config.
 func Provide[T any](names ...string) fx.Option {
@@ -136,16 +135,15 @@ func Provide[T any](names ...string) fx.Option {
 }
 
 // ProvideWithOptions registers an untagged config with typed confmaker options.
-// An empty name requests the built-in engine's type-derived identity and prefix,
-// as in [Provide]. WithPrefix overrides ENV lookup without changing identity.
+// An empty name registers the unnamed instance. WithPrefix overrides ENV lookup without changing identity.
 func ProvideWithOptions[T any](name string, opts ...confmaker.ConfigOption) fx.Option {
 	return provide[T](name, opts, "")
 }
 
 // ProvideNamed registers a config with a nonempty instance name and supplies it
-// with the Fx tag name:"<name>". The built-in engine composes the name with T's
-// optional EnvPrefix; WithPrefix overrides ENV lookup without changing the tag.
-// Install [Module] once with direct fx.New; [App.FX] installs it automatically.
+// with the Fx tag name:"<name>". The name supplies the default ENV prefix.
+// WithPrefix overrides that prefix while preserving the Fx tag.
+// Install [Module] once in fx.New.
 // Loading happens during fx.New as for [Provide].
 func ProvideNamed[T any](name string, opts ...confmaker.ConfigOption) fx.Option {
 	if len(name) == 0 {
@@ -232,20 +230,27 @@ var ErrHandleIsNil = errors.New("handle is nil")
 // FromHandle provides an existing registration as an untagged T. FromLoader
 // must reference its owner. No second registration is made. Nil, zero and foreign
 // handles fail app construction before loading the application's configs.
-// A nil handle produces [ErrHandleIsNil] in fx.App.Err.
+// A nil handle produces [ErrHandleIsNil] in fx.App.Err. A rejected late
+// registration preserves [confmaker.ErrRegisteredAfterLoad].
 func FromHandle[T any](handle *confmaker.Handle[T]) fx.Option {
 	return standaloneOption{optionBridge: fromHandle(handle, "")}
 }
 
-// FromHandleNamed provides an existing registration with its registration name
+// FromHandleNamed provides an existing registration with its nonempty registration name
 // as the Fx name tag. WithPrefix does not affect this name. FromLoader is required.
-// A nil handle produces [ErrHandleIsNil] in fx.App.Err.
+// A nil handle produces [ErrHandleIsNil] in fx.App.Err. A rejected late
+// registration preserves [confmaker.ErrRegisteredAfterLoad].
 func FromHandleNamed[T any](handle *confmaker.Handle[T]) fx.Option {
 	if handle == nil {
 		return standaloneOption{optionBridge: fx.Error(ErrHandleIsNil)}
 	}
 
-	return standaloneOption{optionBridge: fromHandle(handle, fmt.Sprintf("name:%q", handle.Name()))}
+	name := handle.Name()
+	if len(name) == 0 {
+		err := handleAdapterError(handle, errors.New("an instance name is required; use FromHandle for an unnamed registration"))
+		return standaloneOption{optionBridge: fx.Error(err)}
+	}
+	return standaloneOption{optionBridge: fromHandle(handle, fmt.Sprintf("name:%q", name))}
 }
 
 func fromHandle[T any](handle *confmaker.Handle[T], tag string) fx.Option {
@@ -261,7 +266,7 @@ func fromHandle[T any](handle *confmaker.Handle[T], tag string) fx.Option {
 				mode: externalHandles,
 				check: func(r *registry) error {
 					if !handle.BelongsTo(r.loader) {
-						return fmt.Errorf("config handle %q is not registered with the supplied loader", handle.Name())
+						return handleAdapterError(handle, fmt.Errorf("config handle %q is not registered with the supplied loader", handle.Name()))
 					}
 
 					return nil
@@ -275,4 +280,13 @@ func fromHandle[T any](handle *confmaker.Handle[T], tag string) fx.Option {
 		}, fx.ResultTags(registrarGroup))),
 		provideHandleValue[T](key, tag),
 	)
+}
+
+// A rejected late handle has neither an owner nor a name. Value returns the
+// sentinel directly. A wrapped load error can belong to a valid registration.
+func handleAdapterError[T any](handle *confmaker.Handle[T], fallback error) error {
+	if _, err := handle.Value(); err == confmaker.ErrRegisteredAfterLoad {
+		return err
+	}
+	return fallback
 }

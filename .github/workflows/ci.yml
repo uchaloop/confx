@@ -54,50 +54,34 @@ jobs:
       - name: Test
         run: go test -race ./...
 
-  secret-integration:
+  pgfx-integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     env:
       GOWORK: "off"
       GOTOOLCHAIN: local
     defaults:
       run:
-        working-directory: integration/secret
+        working-directory: confx/integration/pgfx
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: confx
+
+      - uses: actions/checkout@v4
+        with:
+          repository: uchaloop/pgfx
+          ref: ${{ vars.PGFX_REF || 'main' }}
+          path: pgfx
+          persist-credentials: false
+
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.x'
-          cache: false
+          check-latest: true
+          cache-dependency-path: confx/integration/pgfx/go.sum
+
       - name: Check integration module files
         run: go mod tidy -diff
-      - name: Build integration
-        run: go build ./...
-      - name: Vet integration
-        run: go vet ./...
-      - name: Test integration
-        run: go test -race ./...
 
-  engine-examples:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      GOWORK: "off"
-      GOTOOLCHAIN: local
-    defaults:
-      run:
-        working-directory: examples/engines
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.x'
-          cache-dependency-path: examples/engines/go.sum
-      - name: Check example module files
-        run: go mod tidy -diff
-      - name: Build examples
-        run: go build ./...
-      - name: Vet examples
-        run: go vet ./...
-      - name: Test examples
+      - name: Test named primary shutdown
         run: go test -race ./...

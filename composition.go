@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/uchaloop/confmaker/v2"
+	"github.com/uchaloop/confmaker/v3"
 	"go.uber.org/fx"
 )
 

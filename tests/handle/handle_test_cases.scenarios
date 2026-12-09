@@ -1,0 +1,91 @@
+Feature: External loaders and their registrations in Fx
+
+  # TestExternalLoaderRegistrations
+  Scenario: One loader provides both untagged and named dependencies
+    Given the loader has registrations for primary, replica with the READ_ prefix, and job
+    And primary.Value returns ErrNotLoaded before the app is built
+    When Fx receives FromLoader, FromHandle(primary), FromHandleNamed(replica), and FromHandle(job)
+    Then the consumer receives primary and job without an Fx tag and replica with the replica tag
+    And the values come from PRIMARY_HOST, READ_HOST, and JOB_WORKERS respectively
+    And the manifest still describes the original registrations
+
+  # TestUnnamedHandleAdapters
+  Scenario: FromHandle accepts an unnamed registration
+    Given an unnamed config is registered and HOST is set
+    When FromHandleNamed is used
+    Then fx.App.Err reports that a name is required and handle.Value still returns ErrNotLoaded
+    When the same loader and handle are used in a new app with FromHandle
+    Then the consumer receives the HOST value without an Fx tag
+
+  # TestExternalLoaderAlreadyLoaded, TestExternalHandlePreservesCanceledLoad
+  Scenario Outline: The adapter preserves the result of a previous load
+    Given a named handle belongs to an external loader
+    And the load <outcome>
+    When an app is built with FromLoader and <adapter>
+    Then <result>
+
+    Examples:
+      | outcome                      | adapter         | result                                         |
+      | succeeded                    | FromHandle      | the consumer receives the loaded value         |
+      | succeeded                    | FromHandleNamed | the named consumer receives the loaded value   |
+      | was canceled during decoding | FromHandle      | errors.Is(app.Err(), context.Canceled) is true |
+      | was canceled during decoding | FromHandleNamed | errors.Is(app.Err(), context.Canceled) is true |
+
+  # TestNilAdapterErrors, TestHandleAdaptersPreserveLateRegistrationError
+  Scenario Outline: Callers can identify argument errors with errors.Is
+    Given <condition>
+    When Fx builds the app with <option>
+    Then errors.Is matches fx.App.Err against <error>
+
+    Examples:
+      | condition                            | option          | error                  |
+      | the loader is nil                    | FromLoader      | ErrLoaderIsNil         |
+      | the handle is nil                    | FromHandle      | ErrHandleIsNil         |
+      | the handle is nil                    | FromHandleNamed | ErrHandleIsNil         |
+      | registration was rejected after Load | FromHandle      | ErrRegisteredAfterLoad |
+      | registration was rejected after Load | FromHandleNamed | ErrRegisteredAfterLoad |
+
+  # TestExternalHandleOwnership
+  Scenario Outline: The adapter checks ownership before reading the value
+    Given the caller supplies <handle>
+    When the app is built with FromLoader and <adapter>
+    Then fx.App.Err reports that the supplied loader does not own the handle
+    And the error does not match ErrNotLoaded
+
+    Examples:
+      | handle                                | adapter         |
+      | a zero-value Handle                   | FromHandle      |
+      | an unnamed handle from another loader | FromHandle      |
+      | a named handle from another loader    | FromHandleNamed |
+
+  # TestMixedModesDoNotChangeExternalLoader, TestModuleRejectsExternalHandles
+  Scenario: Mixed registration modes are rejected before loading
+    Given an external loader has one registration and has not yet loaded it
+    When FromLoader is combined with Provide or Module is combined with FromHandle
+    Then Fx reports mixed registration modes and the handle still returns ErrNotLoaded
+    And reordering FromLoader and Provide preserves the error and the original manifest
+    And the external loader can be used in a new app with valid options
+
+  # TestExternalLoaderFailures
+  Scenario Outline: Fx rejects an incomplete or ambiguous loader graph
+    Given the app declares <options>
+    When fx.New is called
+    Then fx.App.Err reports a graph construction error
+
+    Examples:
+      | options                        |
+      | FromHandle without a loader    |
+      | Module and FromLoader together |
+      | two FromLoader options         |
+
+  # TestExternalLoaderValidatesUnusedRegistration
+  Scenario: An external loader validates a registration even without a consumer
+    Given the required field UNUSED_HOST is registered but has no value
+    When the app is built with FromLoader alone
+    Then fx.App.Err exposes the load error and identifies UNUSED_HOST
+
+  # TestLoadedExternalLoaderRejectsProvide
+  Scenario: Loading in advance does not allow mixing registration modes
+    Given an external loader has already loaded successfully
+    When FromLoader and Provide are used in the same app
+    Then fx.App.Err reports mixed registration modes

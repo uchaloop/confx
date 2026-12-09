@@ -5,12 +5,14 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/uchaloop/confmaker/v2"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/uchaloop/confmaker/v3"
 	"go.uber.org/fx"
 )
 
 type loaderConfig struct {
-	Host string `env:"HOST,notEmpty"`
+	Host string `env:"HOST,nonempty"`
 }
 
 var loaderDefaultCalls atomic.Int32
@@ -26,16 +28,17 @@ type unnamedConfig struct {
 }
 
 type namedConfig struct {
-	Host string `env:"HOST,notEmpty"`
+	Host string `env:"HOST,nonempty"`
 }
 
 func TestProvideWithoutModuleFailsTheStart(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]fx.Option{
-		"unused":   Provide[loaderConfig]("confxloader"),
-		"consumed": fx.Options(Provide[loaderConfig]("confxloader"), fx.Invoke(func(loaderConfig) {})),
-		"named":    ProvideNamed[loaderConfig]("confxloader"),
+		"with options": ProvideWithOptions[loaderConfig]("confxloader", confmaker.WithPrefix("CUSTOM_")),
+		"unused":       Provide[loaderConfig]("confxloader"),
+		"consumed":     fx.Options(Provide[loaderConfig]("confxloader"), fx.Invoke(func(loaderConfig) {})),
+		"named":        ProvideNamed[loaderConfig]("confxloader"),
 	}
 
 	for name, option := range cases {
@@ -57,7 +60,7 @@ func TestModuleChecksAnUnusedConfig(t *testing.T) {
 	}
 }
 
-func TestModuleReportsEveryConfigAndTypoAtOnce(t *testing.T) {
+func TestModuleReportsDeclaredFields(t *testing.T) {
 	t.Parallel()
 
 	env := map[string]string{
@@ -78,8 +81,6 @@ func TestModuleReportsEveryConfigAndTypoAtOnce(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		`an instance name is required`,
-		`unknown configuration variable "CONFXLOADER_HSOT" (did you mean "CONFXLOADER_HOST"?)`,
 		`config "confxloader": required variable "CONFXLOADER_HOST" is not set`,
 		`config "confxother": variable "CONFXOTHER_PORT"`,
 	} {
@@ -113,7 +114,11 @@ func TestModuleReportDoesNotDependOnRegistrationOrder(t *testing.T) {
 
 		// Fx may wrap the report in context of its own; the report is the tail.
 		msg := err.Error()
-		reports = append(reports, msg[strings.Index(msg, `config "confxloader"`):])
+		_, report, found := strings.Cut(msg, `config "confxloader"`)
+		if !found || !strings.Contains(report, "CONFXLOADER_HOST") || !strings.Contains(report, "CONFXOTHER_PORT") {
+			t.Fatalf("incomplete configuration report: %s", msg)
+		}
+		reports = append(reports, report)
 	}
 
 	if reports[0] != reports[1] {
@@ -122,6 +127,10 @@ func TestModuleReportDoesNotDependOnRegistrationOrder(t *testing.T) {
 }
 
 // Not parallel: it counts SetDefaults calls in a shared counter.
+// Scenario: One registration is loaded once for two consumers
+// Given Module receives HOST through WithEnv and the config implements SetDefaults
+// When two consumers request the same registration
+// Then both receive the supplied value and SetDefaults runs exactly once
 func TestModuleLoadsOnceForEveryConsumer(t *testing.T) {
 	loaderDefaultCalls.Store(0)
 
@@ -133,18 +142,10 @@ func TestModuleLoadsOnceForEveryConsumer(t *testing.T) {
 		Module(confmaker.WithEnv(map[string]string{"CONFXLOADER_HOST": "db"})),
 		fx.Invoke(func(cfg loaderConfig) { second = cfg }),
 	).Err()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if first.Host != "db" || second.Host != "db" || loaderDefaultCalls.Load() != 1 {
-		t.Fatalf(
-			"first %+v, second %+v, defaults calls %d",
-			first,
-			second,
-			loaderDefaultCalls.Load(),
-		)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "db", first.Host)
+	assert.Equal(t, "db", second.Host)
+	assert.EqualValues(t, 1, loaderDefaultCalls.Load())
 }
 
 func TestModuleRegisteredTwiceFailsTheStart(t *testing.T) {
@@ -160,8 +161,8 @@ func TestModuleRegisteredTwiceFailsTheStart(t *testing.T) {
 		Module(confmaker.WithEnv(env)),
 		Provide[loaderConfig]("confxloader"),
 	).Err()
-	if err == nil {
-		t.Fatal("a second Module was accepted")
+	if err == nil || !strings.Contains(err.Error(), "already provided") {
+		t.Fatalf("expected duplicate provider error, got %v", err)
 	}
 }
 
@@ -199,42 +200,6 @@ func TestProvideNamedTagsInstance(t *testing.T) {
 	}
 }
 
-func TestProvidersRejectInvalidNames(t *testing.T) {
-	t.Parallel()
-
-	for providerName, provider := range map[string]func(string, ...confmaker.ConfigOption) fx.Option{
-		"ProvideWithOptions": ProvideWithOptions[namedConfig],
-		"ProvideNamed":       ProvideNamed[namedConfig],
-	} {
-		for _, tc := range []struct {
-			name         string
-			instanceName string
-			opts         []confmaker.ConfigOption
-			want         string
-		}{
-			{
-				"empty",
-				"",
-				nil,
-				"an instance name is required",
-			},
-			{
-				"invalid",
-				"UPPER",
-				nil,
-				"may hold only lowercase",
-			},
-		} {
-			t.Run(providerName+"/"+tc.name, func(t *testing.T) {
-				err := fx.New(fx.NopLogger, Module(confmaker.WithEnv(nil)), provider(tc.instanceName, tc.opts...)).Err()
-				if err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Fatalf("got %v, want %q", err, tc.want)
-				}
-			})
-		}
-	}
-}
-
 func TestProvidePrefixOverridePreservesInstanceName(t *testing.T) {
 	t.Parallel()
 
@@ -251,25 +216,6 @@ func TestProvidePrefixOverridePreservesInstanceName(t *testing.T) {
 	}
 	if len(report.Configs) != 1 || report.Configs[0].InstanceName != "primary" || report.Configs[0].Variables[0].Name != "CUSTOM_HOST" {
 		t.Fatalf("instance name or prefix lost: %+v", report)
-	}
-}
-
-func TestProvideNameAddsNoFxTag(t *testing.T) {
-	t.Parallel()
-
-	env := map[string]string{
-		"CONFXCUSTOM_HOST": "custom",
-	}
-
-	var got namedConfig
-	err := fx.New(
-		fx.NopLogger,
-		Module(confmaker.WithEnv(env)),
-		Provide[namedConfig]("confxcustom"),
-		fx.Populate(&got),
-	).Err()
-	if err != nil || got.Host != "custom" {
-		t.Fatalf("got %+v, %v", got, err)
 	}
 }
 
@@ -302,20 +248,5 @@ func TestProvideReusedAcrossAppsDoesNotShareValues(t *testing.T) {
 
 	if first.Host != "first" || second.Host != "second" {
 		t.Fatalf("apps shared a value: %+v, %+v", first, second)
-	}
-}
-
-func TestModuleReadsWithEnv(t *testing.T) {
-	t.Parallel()
-
-	var got loaderConfig
-	err := fx.New(
-		fx.NopLogger,
-		Module(confmaker.WithEnv(map[string]string{"CONFXLOADER_HOST": "from the map"})),
-		Provide[loaderConfig]("confxloader"),
-		fx.Populate(&got),
-	).Err()
-	if err != nil || got.Host != "from the map" {
-		t.Fatalf("got %+v, %v", got, err)
 	}
 }

@@ -1,11 +1,11 @@
 package confx_test
 
 import (
-	"context"
-	"encoding/json"
+	"bytes"
 	"fmt"
+	"strings"
 
-	"github.com/uchaloop/confmaker/v2"
+	"github.com/uchaloop/confmaker/v3"
 	"github.com/uchaloop/confx"
 	"go.uber.org/fx"
 )
@@ -16,28 +16,24 @@ type ServerConfig struct {
 
 func (c *ServerConfig) SetDefaults() { c.Port = 8080 }
 
-func ExampleNew() {
-	server := fx.Module("server", fx.Invoke(func(cfg ServerConfig) {
-		fmt.Println("server port:", cfg.Port)
-	}))
-	store := fx.Module("store", fx.Invoke(func(cfg StoreConfig) {
-		fmt.Println("store host:", cfg.Host)
-	}))
-
-	// In main, Run handles -help and -describe before starting Fx.
-	confx.New(
-		confx.Provide[ServerConfig]("server"),
-		confx.Provide[StoreConfig]("store"),
-		confx.Runtime(server, store),
-	).Run()
+func ExampleHandleDescribe() {
+	var out bytes.Buffer
+	handled, err := confx.HandleDescribe([]string{"--describe=env"}, &out,
+		confx.Provide[ServerConfig]("server"))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(handled, strings.Contains(out.String(), "SERVER_PORT"))
+	// Output: true true
 }
 
-func ExampleApp_Manifest() {
-	definition := confx.New(
+func ExampleManifest() {
+	modules := []fx.Option{
 		confx.Provide[ServerConfig]("server"),
 		confx.Provide[StoreConfig]("store"),
-	)
-	manifest, err := definition.Manifest()
+	}
+	manifest, err := confx.Manifest(modules, confmaker.IncludeDefaults())
 	if err != nil {
 		fmt.Println(err)
 
@@ -47,37 +43,6 @@ func ExampleApp_Manifest() {
 	variable := manifest.Configs[0].Variables[0]
 	fmt.Println(variable.Name, variable.Default.Text)
 	// Output: SERVER_PORT 8080
-}
-
-// FX exposes the composition for testing and manual Fx lifecycle control.
-// Unlike Run, it does not parse the process arguments.
-func ExampleApp_FX() {
-	definition := confx.New(
-		confx.Provide[ServerConfig]("server"),
-		confx.Provide[StoreConfig]("store"),
-	).WithOptions(
-		confmaker.WithEnv(map[string]string{
-			"SERVER_PORT": "9090",
-			"STORE_HOST":  "db:5432",
-		}),
-	)
-
-	var serverCfg ServerConfig
-	var storeCfg StoreConfig
-	fxApp := fx.New(
-		fx.NopLogger,
-		definition.FX(),
-		fx.Populate(&serverCfg, &storeCfg),
-	)
-	if err := fxApp.Err(); err != nil {
-		fmt.Println(err)
-
-		return
-	}
-
-	// Loading happens during fx.New; no Start is needed to inspect values.
-	fmt.Println(serverCfg.Port, storeCfg.Host)
-	// Output: 9090 db:5432
 }
 
 // StoreConfig is the kind of config a library declares: plain fields, env tags,
@@ -151,39 +116,6 @@ func ExampleProvideNamed() {
 	// db:5432 replica:5432
 }
 
-func ExampleModule_customEngine() {
-	type config struct {
-		Port int `json:"port"`
-	}
-
-	engine := confmaker.EngineFunc(func(ctx context.Context, req confmaker.LoadRequest) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		if req.Name != "server" {
-			return fmt.Errorf("unknown configuration %q", req.Name)
-		}
-
-		return json.Unmarshal([]byte(`{"port":9090}`), req.Target)
-	})
-
-	app := fx.New(
-		fx.NopLogger,
-		confx.Module(confmaker.WithEngine(engine)),
-		confx.Provide[config]("server"),
-		fx.Invoke(func(cfg config) {
-			fmt.Println(cfg.Port)
-		}),
-	)
-	if err := app.Err(); err != nil {
-		fmt.Println(err)
-	}
-
-	// Output: 9090
-}
-
-// One module tree is used for offline description and normal Fx construction.
 func ExampleMakeModule() {
 	orders := confx.MakeModule("orders",
 		confx.Provide[StoreConfig]("store"),
@@ -194,11 +126,7 @@ func ExampleMakeModule() {
 		),
 	)
 
-	modules := confx.New(orders).WithManifestOptions().WithOptions(
-		confmaker.WithEnv(map[string]string{"STORE_HOST": "db:5432"}),
-	)
-
-	manifest, err := modules.Manifest()
+	manifest, err := confx.Manifest([]fx.Option{orders})
 	if err != nil {
 		fmt.Println(err)
 
@@ -207,7 +135,7 @@ func ExampleMakeModule() {
 
 	fmt.Println("described:", manifest.Configs[0].InstanceName)
 
-	app := fx.New(fx.NopLogger, modules.FX())
+	app := fx.New(fx.NopLogger, confx.Module(confmaker.WithEnv(map[string]string{"STORE_HOST": "db:5432"})), orders)
 	if err := app.Err(); err != nil {
 		fmt.Println(err)
 	}
@@ -220,7 +148,7 @@ func ExampleMakeModule() {
 // A config without a default can require an explicit nonempty value.
 func ExampleProvide() {
 	type requiredConfig struct {
-		Host string `env:"HOST,notEmpty"`
+		Host string `env:"HOST,nonempty"`
 	}
 
 	fxApp := fx.New(

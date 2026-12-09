@@ -1,18 +1,18 @@
 package confx
 
 import (
-	"bytes"
+	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/uchaloop/confmaker/v2"
-	"github.com/uchaloop/confmaker/v2/confexport"
+	"github.com/uchaloop/confmaker/v3"
 	"go.uber.org/fx"
 )
 
 type externalConfig struct {
-	Host string `env:"HOST,notEmpty"`
+	Host string `env:"HOST,nonempty"`
 }
 type externalJob struct {
 	Workers int `env:"WORKERS"`
@@ -23,13 +23,12 @@ func TestExternalLoaderRegistrations(t *testing.T) {
 	primary := loader.Register[externalConfig]("primary")
 	replica := loader.Register[externalConfig]("replica", confmaker.WithPrefix("READ_"))
 	job := loader.Register[externalJob]("job")
-	var before bytes.Buffer
-	snapshot, err := loader.Manifest()
+	before, err := loader.Manifest()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := confexport.WriteJSON(&before, snapshot); err != nil {
-		t.Fatal(err)
+	if len(before.Configs) != 3 {
+		t.Fatalf("initial registrations: %v", before.Configs)
 	}
 	if _, err := primary.Value(); !errors.Is(err, confmaker.ErrNotLoaded) {
 		t.Fatal(err)
@@ -56,54 +55,52 @@ func TestExternalLoaderRegistrations(t *testing.T) {
 		t.Fatalf("values: %+v", got)
 	}
 	manifest, err := loader.Manifest()
-	if err != nil || len(manifest.Configs) != 3 {
+	if err != nil || !reflect.DeepEqual(manifest, before) {
 		t.Fatalf("manifest: %v, %v", manifest, err)
 	}
 }
 
 func TestExternalLoaderFailures(t *testing.T) {
-	for _, name := range []string{"nil loader", "nil handle", "zero handle", "foreign", "missing loader", "duplicate module", "duplicate loader", "unused required", "late provide"} {
-		t.Run(name, func(t *testing.T) {
-			loader := confmaker.MakeLoader(confmaker.WithEnv(nil))
-			handle := loader.Register[externalJob]("job")
-			var opts []fx.Option
-			switch name {
-			case "nil loader":
-				opts = []fx.Option{FromLoader(nil)}
-			case "nil handle":
-				opts = []fx.Option{FromLoader(loader), FromHandle[externalJob](nil)}
-			case "zero handle":
-				opts = []fx.Option{FromLoader(loader), FromHandle(new(confmaker.Handle[externalJob]))}
-			case "foreign":
-				opts = []fx.Option{FromLoader(confmaker.MakeLoader()), FromHandle(handle)}
-			case "missing loader":
-				opts = []fx.Option{FromHandle(handle)}
-			case "duplicate module":
-				opts = []fx.Option{Module(), FromLoader(loader)}
-			case "duplicate loader":
-				opts = []fx.Option{FromLoader(loader), FromLoader(loader)}
-			case "unused required":
-				loader.Register[externalConfig]("unused")
-				opts = []fx.Option{FromLoader(loader)}
-			case "late provide":
-				if err := loader.Load(); err != nil {
-					t.Fatal(err)
-				}
-				opts = []fx.Option{FromLoader(loader), Provide[externalConfig]("late")}
-			}
-			app := fx.New(append([]fx.Option{fx.NopLogger}, opts...)...)
-			if app.Err() == nil {
-				t.Fatal("expected error")
-			}
-			if name == "late provide" && !strings.Contains(app.Err().Error(), "do not mix registration modes") {
-				t.Fatal(app.Err())
-			}
-			if name == "foreign" {
-				if err := loader.Load(); err != nil {
-					t.Fatal(err)
-				}
+	loader := confmaker.MakeLoader(confmaker.WithEnv(nil))
+	handle := loader.Register[externalJob]("job")
+
+	for _, tc := range []struct {
+		name   string
+		option fx.Option
+		want   string
+	}{
+		{"missing loader", FromHandle(handle), "requires a loader module"},
+		{"duplicate module", fx.Options(Module(), FromLoader(loader)), "already provided"},
+		{"duplicate loader", fx.Options(FromLoader(loader), FromLoader(loader)), "already provided"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := fx.New(fx.NopLogger, tc.option).Err()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
 			}
 		})
+	}
+}
+
+func TestExternalLoaderValidatesUnusedRegistration(t *testing.T) {
+	loader := confmaker.MakeLoader(confmaker.WithEnv(nil))
+	loader.Register[externalConfig]("unused")
+
+	err := fx.New(fx.NopLogger, FromLoader(loader)).Err()
+	if err == nil || !strings.Contains(err.Error(), "UNUSED_HOST") {
+		t.Fatalf("expected UNUSED_HOST error, got %v", err)
+	}
+}
+
+func TestLoadedExternalLoaderRejectsProvide(t *testing.T) {
+	loader := confmaker.MakeLoader(confmaker.WithEnv(nil))
+	if err := loader.Load(); err != nil {
+		t.Fatal(err)
+	}
+
+	err := fx.New(fx.NopLogger, FromLoader(loader), Provide[externalConfig]("late")).Err()
+	if err == nil || !strings.Contains(err.Error(), "do not mix registration modes") {
+		t.Fatalf("mode error: %v", err)
 	}
 }
 
@@ -113,15 +110,21 @@ func TestExternalLoaderAlreadyLoaded(t *testing.T) {
 	if err := loader.Load(); err != nil {
 		t.Fatal(err)
 	}
-	var got externalConfig
-	app := fx.New(
-		fx.NopLogger,
-		FromLoader(loader),
-		FromHandle(handle),
-		fx.Populate(&got),
-	)
-	if app.Err() != nil || got.Host != "database" {
-		t.Fatalf("%+v %v", got, app.Err())
+	for _, tc := range []struct {
+		name   string
+		option fx.Option
+		tag    string
+	}{
+		{"FromHandle", FromHandle(handle), ""},
+		{"FromHandleNamed", FromHandleNamed(handle), `name:"app"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got externalConfig
+			app := fx.New(fx.NopLogger, FromLoader(loader), tc.option, fx.Populate(fx.Annotate(&got, fx.ParamTags(tc.tag))))
+			if err := app.Err(); err != nil || got.Host != "database" {
+				t.Fatalf("host=%q error=%v", got.Host, err)
+			}
+		})
 	}
 }
 
@@ -129,6 +132,11 @@ func TestMixedModesDoNotChangeExternalLoader(t *testing.T) {
 	for _, isReversed := range []bool{false, true} {
 		loader := confmaker.MakeLoader(confmaker.WithEnv(nil))
 		handle := loader.Register[externalJob]("job")
+		before, err := loader.Manifest()
+		if err != nil {
+			t.Fatal(err)
+		}
+
 		opts := []fx.Option{FromLoader(loader), Provide[externalConfig]("service"), FromHandle(handle)}
 		if isReversed {
 			opts[0], opts[2] = opts[2], opts[0]
@@ -138,7 +146,7 @@ func TestMixedModesDoNotChangeExternalLoader(t *testing.T) {
 			t.Fatalf("mode error: %v", app.Err())
 		}
 		manifest, err := loader.Manifest()
-		if err != nil || len(manifest.Configs) != 1 {
+		if err != nil || !reflect.DeepEqual(manifest, before) {
 			t.Fatalf("loader mutated: %v %v", manifest, err)
 		}
 		if _, err := handle.Value(); !errors.Is(err, confmaker.ErrNotLoaded) {
@@ -163,12 +171,45 @@ func TestModuleRejectsExternalHandles(t *testing.T) {
 	}
 }
 
-func TestForeignUnnamedHandleReportsOwnership(t *testing.T) {
+func TestUnnamedHandleAdapters(t *testing.T) {
+	loader := confmaker.MakeLoader(confmaker.WithEnv(map[string]string{"HOST": "database"}))
+	handle := loader.Register[externalConfig]("")
+	app := fx.New(fx.NopLogger, FromLoader(loader), FromHandleNamed(handle))
+	if err := app.Err(); err == nil || !strings.Contains(err.Error(), "an instance name is required") {
+		t.Fatalf("FromHandleNamed: expected a missing name error, got %v", err)
+	}
+	if _, err := handle.Value(); !errors.Is(err, confmaker.ErrNotLoaded) {
+		t.Fatalf("handle after rejected named adapter: %v", err)
+	}
+	var got externalConfig
+	app = fx.New(fx.NopLogger, FromLoader(loader), FromHandle(handle), fx.Populate(&got))
+	if err := app.Err(); err != nil || got.Host != "database" {
+		t.Fatalf("FromHandle: host=%q error=%v", got.Host, err)
+	}
+}
+
+func TestExternalHandleOwnership(t *testing.T) {
 	owner := confmaker.MakeLoader(confmaker.WithEnv(nil))
-	handle := owner.Register[externalJob]("")
-	app := fx.New(fx.NopLogger, FromLoader(confmaker.MakeLoader()), FromHandle(handle))
-	if app.Err() == nil || errors.Is(app.Err(), confmaker.ErrNotLoaded) || !strings.Contains(app.Err().Error(), "not registered with the supplied loader") {
-		t.Fatalf("ownership error: %v", app.Err())
+	unnamed := owner.Register[externalJob]("")
+	named := owner.Register[externalJob]("job")
+
+	for _, tc := range []struct {
+		name   string
+		option fx.Option
+	}{
+		{"zero", FromHandle(new(confmaker.Handle[externalJob]))},
+		{"foreign unnamed", FromHandle(unnamed)},
+		{"foreign named", FromHandleNamed(named)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := fx.New(fx.NopLogger, FromLoader(confmaker.MakeLoader()), tc.option).Err()
+			if err == nil || errors.Is(err, confmaker.ErrNotLoaded) || !strings.Contains(err.Error(), "not registered with the supplied loader") {
+				t.Fatalf("ownership error: %v", err)
+			}
+		})
+	}
+	if err := owner.Load(); err != nil {
+		t.Fatalf("load original owner: %v", err)
 	}
 }
 
@@ -186,6 +227,67 @@ func TestNilAdapterErrors(t *testing.T) {
 			err := fx.New(fx.NopLogger, test.option).Err()
 			if !errors.Is(err, test.want) {
 				t.Fatalf("expected %v, got %v", test.want, err)
+			}
+		})
+	}
+}
+
+type cancelingText string
+
+var cancelDecode context.CancelFunc
+
+func (*cancelingText) UnmarshalText([]byte) error {
+	cancelDecode()
+	return nil
+}
+
+func TestExternalHandlePreservesCanceledLoad(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelDecode = cancel
+	t.Cleanup(func() { cancelDecode = nil })
+
+	type config struct {
+		Value cancelingText `env:"VALUE"`
+	}
+	loader := confmaker.MakeLoader(confmaker.WithEnv(map[string]string{"JOB_VALUE": "start"}))
+	handle := loader.Register[config]("job")
+	if err := loader.LoadContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		option fx.Option
+	}{
+		{"FromHandle", FromHandle(handle)},
+		{"FromHandleNamed", FromHandleNamed(handle)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := fx.New(fx.NopLogger, FromLoader(loader), tc.option).Err()
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Fx lost the external load error: %v", err)
+			}
+		})
+	}
+}
+
+func TestHandleAdaptersPreserveLateRegistrationError(t *testing.T) {
+	loader := confmaker.MakeLoader()
+	if err := loader.Load(); err != nil {
+		t.Fatal(err)
+	}
+	handle := loader.Register[externalJob]("job")
+	for _, test := range []struct {
+		name  string
+		adapt func(*confmaker.Handle[externalJob]) fx.Option
+	}{
+		{"FromHandle", FromHandle[externalJob]},
+		{"FromHandleNamed", FromHandleNamed[externalJob]},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := fx.New(fx.NopLogger, FromLoader(loader), test.adapt(handle)).Err()
+			if !errors.Is(err, confmaker.ErrRegisteredAfterLoad) {
+				t.Fatalf("expected ErrRegisteredAfterLoad, got %v", err)
 			}
 		})
 	}

@@ -1,0 +1,55 @@
+Feature: Configuration diagnostics during Fx app construction
+
+  # TestDiagnosticsBeforeFxStartup
+  Scenario Outline: The handler receives the final report during fx.New
+    Given app is registered through <mode> with a diagnostic handler
+    And the required Host field reads APP_HOST, which <input>
+    When fx.New builds the app without calling Start
+    Then fx.App.Err is <error> and the handler runs exactly once
+    And the report state is <state> and its only registration, app, describes Host and APP_HOST
+    And with an external loader, loader.Report() inside the handler matches the delivered report
+
+    Examples:
+      | mode                      | input               | error   | state         |
+      | Module and Provide        | is set to localhost | nil     | LoadSucceeded |
+      | Module and Provide        | is absent           | non-nil | LoadFailed    |
+      | FromLoader and FromHandle | is set to localhost | nil     | LoadSucceeded |
+      | FromLoader and FromHandle | is absent           | non-nil | LoadFailed    |
+
+  # TestDiagnosticsWhenFxDoesNotLoad
+  Scenario: An Fx provider conflict does not invoke the diagnostic handler
+    Given two differently named registrations of the same Go type are provided without an Fx tag
+    And Module has a diagnostic handler
+    When fx.New tries to build the graph
+    Then fx.App.Err reports a duplicate provider for the type and the handler is never called
+
+  # TestModuleReuseHasIndependentReports
+  Scenario: Two successive builds with the same Module option produce independent reports
+    Given both apps use the same Module and Provide options for app with APP_HOST=local
+    When the first app builds successfully
+    Then one LoadSucceeded report identifies the app registration and the APP_HOST key
+    When the second app builds successfully
+    Then a second report has the same structure
+    And changing the variable name in the first report leaves APP_HOST intact in the second
+
+  # TestConcurrentModuleReuse
+  # TestConcurrentCompositionReuse
+  Scenario: Concurrent apps compute their configurations independently
+    Given a shared option includes Module and Provide for a type whose SetDefaults assigns the next number
+    When two apps call fx.New concurrently and receive the config
+    Then both builds succeed and SetDefaults runs twice
+    And the consumers receive 1 and 2 in either order
+
+  # TestDecoderDiagnosticCallback
+  Scenario Outline: The UnmarshalText outcome determines the app result and diagnostic callback
+    Given the test runs with Module and Provide and with FromLoader and FromHandle
+    And APP_VALUE supplies the Value field of the app registration through a custom UnmarshalText
+    When the decoder <outcome> during fx.New
+    Then <result>
+    And the diagnostic handler <callback>
+
+    Examples:
+      | outcome               | result                                     | callback                                                |
+      | returns nil           | the app builds successfully                | runs once with LoadSucceeded, app, Value, and APP_VALUE |
+      | returns errDecode     | errors.Is(app.Err(), errDecode) is true    | runs once with LoadFailed and a problem for APP_VALUE   |
+      | panics with errDecode | the caller recovers the original errDecode | is never called                                         |

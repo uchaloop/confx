@@ -1,0 +1,76 @@
+Feature: Describing configuration with HandleDescribe before Fx starts
+
+  # TestHandleDescribeContinuesWithoutArgs
+  Scenario: The application can continue startup when no arguments are supplied
+    Given the caller supplies an Fx option that cannot be represented in a manifest
+    When the caller invokes HandleDescribe without arguments
+    Then it returns false with no error and produces no output
+
+  # TestHandleDescribeHelpSkipsManifest
+  Scenario: Help is available even when the modules cannot be described
+    Given the caller supplies an Fx option that cannot be represented in a manifest
+    When the caller requests --help
+    Then it returns true with no error
+    And the help text describes the describe flag
+
+  # TestHandleDescribeFormats
+  Scenario Outline: Describe the schema in the selected format
+    Given the server registration has a Port field with key SERVER_PORT and a default supplied by SetDefaults
+    When the caller requests --describe=<format>
+    Then it returns true with no error
+    And the output contains <representation>
+    And neither SetDefaults nor the application's runtime components run
+
+    Examples:
+      | format   | representation                                        |
+      | env      | an example line with an empty SERVER_PORT value       |
+      | markdown | a table row with SERVER_PORT, field Port and type int |
+      | json     | a JSON manifest containing the SERVER_PORT variable   |
+
+  # TestHandleDescribeRejectsInvalidArgs
+  Scenario Outline: An invalid argument produces an error before any output
+    Given the application declares a configuration
+    When the caller supplies <argument>
+    Then it returns false with an error and produces no output
+
+    Examples:
+      | argument           |
+      | --describe=invalid |
+      | --unknown          |
+      | unexpected         |
+
+  # TestHandleDescribeWriterError
+  Scenario Outline: The caller can identify a write error
+    Given the output writer returns a known write error
+    When the caller requests <mode>
+    Then it returns false and errors.Is matches the write error
+
+    Examples:
+      | mode           |
+      | -help          |
+      | -describe=json |
+
+  # TestHandleDescribeNilWriter
+  Scenario Outline: A request can be handled without an output writer
+    Given the output writer is nil and the composition is valid
+    When the caller requests <mode>
+    Then it returns true with no error
+
+    Examples:
+      | mode            |
+      | --help          |
+      | --describe=json |
+
+  # TestHandleDescribePropagatesManifestError
+  Scenario: The CLI receives composition errors
+    Given an opaque fx.Module hides a registration
+    When the caller requests --describe=json
+    Then it returns false and the error matches ErrOpaqueOption
+    And the output is empty
+
+  # integration/secret: TestHandleDescribeSecret
+  Scenario: The description hides secret field values
+    Given the environment and SetDefaults each supply a secret value for the secret field APP_TOKEN
+    When the application describes the configuration in env, markdown and json formats
+    Then each format shows the name APP_TOKEN and hides both values
+    And the JSON marks APP_TOKEN as secret
