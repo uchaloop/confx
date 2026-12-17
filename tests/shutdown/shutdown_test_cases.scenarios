@@ -1,20 +1,15 @@
 Feature: Retrying a shutdown request after Shutdown returns an error
 
-  Scenario: Without an error handler, a retry requires a new observation
-    Given primary has a one-minute unavailability threshold and no error handler
+  # TestShutdownOnUnavailableRetryNeedsObservation
+  Scenario: A retry requires a new observation
+    Given primary has a one-minute unavailability threshold
     And Shutdown returned an error after one minute of continuous unavailability
     When another minute passes without observations
     Then the shutdown request count remains at one
     When a new check confirms the same ongoing outage
     Then the rule makes a second shutdown request
 
-  Scenario: The handler receives the original error from each failed attempt
-    Given the rule for primary uses WithShutdownErrorHandler
-    When three successive checks confirm unavailability beyond the threshold
-    And Shutdown returns error A, then error B, then succeeds
-    Then the handler receives the original errors A and B once each in order
-    And the successful attempt does not invoke the handler
-
+  # TestShutdownOnUnavailableRetryResetsAfterRecovery
   Scenario: Recovery resets the time counted toward the threshold
     Given the threshold is one minute and the first shutdown attempt returned an error
     When a check confirms that primary has recovered
@@ -23,12 +18,55 @@ Feature: Retrying a shutdown request after Shutdown returns an error
     When a check confirms the new outage has lasted exactly one minute
     Then the rule makes a second shutdown request
 
-  Scenario: Another rule can request shutdown successfully while the handler is busy
-    Given Shutdown returned an error for primary and its error handler is still running
-    When replica confirms an outage at its threshold
-    Then the rule for replica successfully requests shutdown before the handler for primary returns
-
+  # TestShutdownRunRetry, TestShutdownOnUnavailableRetryStopsAllRulesAfterSuccess
   Scenario: A successful retry ends shutdown attempts by all rules for the current run
     Given the first request during a primary outage returned an error and the retry succeeded
-    When primary and replica each confirm unavailability again at their respective thresholds
+    When both watchers stop accepting observations
     Then the total shutdown request count for this run remains at two
+    And the successful retry retains its outage and clears its earlier delivery error
+
+  # TestShutdownPartialDelivery
+  Scenario: A failed delivery remains associated with its outage
+    Given a qualifying failure and an unsuccessful delivery
+    When the application stops before a successful retry
+    Then OnStop returns the cause and delivery error unless the source recovered
+
+  # TestStopDuringShutdownRequest
+  Scenario: Stop starts before the shutdown request returns
+    Given a watcher blocked in Shutdown
+    When Stop cancels the watcher and the request succeeds
+    Then Stop waits for the watcher and returns the original outage
+
+  # TestShutdownDeadlinePreservesErrors
+  Scenario: The stop deadline expires before all watchers exit
+    Given an outage reached its threshold and Shutdown is blocked or returned a delivery error
+    When the stop deadline expires
+    Then Stop returns the deadline and the original outage without waiting for the request lock
+    And the result includes the delivery error if it was already reported
+
+  # TestShutdownConcurrentFailures
+  Scenario: Concurrent rules keep independent pending failures
+    Given three rules request shutdown concurrently
+    When two deliveries fail and the remaining request succeeds
+    Then errors.Is identifies all three outages and both pending delivery errors regardless of request order
+
+  # TestShutdownNativePartialDelivery
+  Scenario: A different rule succeeds after a partial Fx broadcast
+    Given one of two Fx Wait subscribers still holds an earlier signal
+    When the primary request reaches only the free subscriber
+    And both channels are drained before the replica requests shutdown
+    Then both subscribers receive exit code 1 from the replica request
+    And the result preserves the primary outage and delivery failure alongside the replica outage
+
+  # TestShutdownPendingDuringRequest
+  Scenario: A deadline expires during a second rule's shutdown request
+    Given primary delivery failed and the replica request is blocked
+    When the stop deadline expires
+    Then Stop returns the deadline, both outages and the primary delivery error
+    And both outages and the primary delivery error remain after the replica request succeeds
+
+  # TestShutdownOtherRuleAfterRecovery
+  Scenario: A recovered rule is absent from a later shutdown
+    Given primary delivery failed and the primary subsequently recovered
+    When the replica requests shutdown successfully
+    Then Stop returns the replica outage without the primary outage or its delivery error

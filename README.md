@@ -4,21 +4,21 @@
 
 **confx injects typed confmaker configurations into Uber Fx.** confmaker applies defaults, decodes environment variables and validates each registration. Fx builds the dependency graph and manages the service lifecycle.
 
-[Installation](#installation) · [Quick start](#quick-start) · [Loader modes](#loader-modes) · [Named instances](#named-instances) · [Shutdown](#availability-based-shutdown) · [Reference](#reference)
+[Installation](#installation) · [Quick start](#quick-start) · [Loader modes](#loader-modes) · [Named instances](#named-instances) · [Manifest](#manifest-and-describe) · [Shutdown](#availability-based-shutdown) · [Reference](#reference)
+
+Requires Go 1.27.0 or later. Use Go 1.27.5 or later for service builds.
 
 ## Installation
 
-For a published release, run this command in your application module and use the documentation for the selected tag:
-
 ```sh
-go get github.com/uchaloop/confx@latest
+go get github.com/uchaloop/confx
 ```
-
-confx v0.9.0 requires Go 1.27.0 or later and uses confmaker v3.
 
 ## Quick start
 
-Save this as `main.go` in your application module:
+These examples use the development version of confx. For a released version, read the README at its Git tag.
+
+Save this as `main.go` in your application module.
 
 ```go
 package main
@@ -30,6 +30,15 @@ import (
 	"go.uber.org/fx"
 )
 
+var application = confx.Declare(
+	confx.Module,
+	confx.Provide[ServerConfig]("server"),
+
+	fx.Invoke(
+		showServer,
+	),
+)
+
 type ServerConfig struct {
 	Port int `env:"PORT"`
 }
@@ -39,9 +48,9 @@ func (c *ServerConfig) SetDefaults() { c.Port = 8080 }
 func showServer(cfg ServerConfig) { fmt.Println("server port:", cfg.Port) }
 
 func main() {
-	server := confx.Provide[ServerConfig]("server")
-
-	fx.New(confx.Module(), server, fx.Invoke(showServer)).Run()
+	fx.New(
+		application,
+	).Run()
 }
 ```
 
@@ -52,95 +61,190 @@ SERVER_PORT=9090 ./service
 
 The consumer prints `server port: 9090`. With `SERVER_PORT` unset, it prints `server port: 8080`. Press Ctrl-C to stop the service.
 
-### Optional CLI description
+## Loader modes
 
-Add the `os` import and insert this block immediately before `fx.New` in the same `main`:
+Choose one loader per application. During `fx.New`, confx loads every registration, including those without a consumer. Treat loaded values, including maps and slices, as read-only.
+
+The fragments below use `ServerConfig` from the quick start and import `github.com/uchaloop/confmaker/v3`.
+
+| Loader owner | Loader option | Untagged value | Named Fx value |
+| --- | --- | --- | --- |
+| Fx application | `Module` | `Provide[T]` or `ProvideWithOptions[T]` | `ProvideNamed[T]` |
+| Caller | `FromLoader(loader)` | `FromHandle(handle)` | `FromHandleNamed(handle)` |
+
+`Module` creates a fresh loader for each application. Configure it once at the application root. For example, to isolate test inputs:
 
 ```go
-handled, err := confx.HandleDescribe(os.Args[1:], os.Stdout, server)
+app := fx.New(
+	confx.Module,
+	confx.Options(confmaker.WithEnv(map[string]string{"SERVER_PORT": "9090"})),
+	confx.Provide[ServerConfig]("server"),
+)
+if err := app.Err(); err != nil {
+	panic(err)
+}
+```
+
+Alternatively, supply or provide one untagged `[]confmaker.LoaderOption` through Fx. Its provider must be visible to the loader and independent of the configurations it loads.
+
+For a caller-owned loader, use the following `main` with the same `showServer` function. Register configurations before loading and use handles from that loader only.
+
+```go
+func main() {
+	loader := confmaker.MakeLoader()
+	server := loader.Register[ServerConfig]("server")
+
+	fx.New(
+		confx.FromLoader(loader),
+		confx.FromHandle(server),
+
+		fx.Invoke(
+			showServer,
+		),
+	).Run()
+}
+```
+
+Reusing the loader shares its values and one-shot load result across applications. Pass the loader itself to `confcli.Describe`. Mixing loader modes or supplying an invalid handle fails construction before loading.
+
+## Named instances
+
+Import `github.com/uchaloop/confmaker/v3`. Replace the quick start's `application` declaration with the following block and add the consumer below. Keep `main` unchanged so the CLI and Fx use the same registrations.
+
+```go
+var application = confx.Declare(
+	confx.Module,
+	confx.Provide[ServerConfig]("server"),
+	confx.ProvideNamed[ServerConfig]("replica", confmaker.WithPrefix("READ_")),
+
+	fx.Invoke(
+		showServers,
+	),
+)
+
+type servers struct {
+	fx.In
+
+	Primary ServerConfig
+	Replica ServerConfig `name:"replica"`
+}
+
+func showServers(p servers) {
+	fmt.Println(p.Primary.Port, p.Replica.Port)
+}
+```
+
+With `SERVER_PORT=9090 READ_PORT=8081`, the consumer prints `9090 8081`. The [CLI description](#cli-description) includes both keys.
+
+| Registration for ServerConfig | ENV key | Fx name |
+| --- | --- | --- |
+| `Provide[ServerConfig]()` | `PORT` | Untagged |
+| `Provide[ServerConfig]("server")` | `SERVER_PORT` | Untagged |
+| `ProvideNamed[ServerConfig]("replica")` | `REPLICA_PORT` | `replica` |
+| `ProvideNamed[ServerConfig]("replica", confmaker.WithPrefix("READ_"))` | `READ_PORT` | `replica` |
+
+Two untagged providers of the same Go type conflict in Fx. Prefix overrides preserve the registration name. See [confmaker](https://github.com/uchaloop/confmaker#readme) for naming rules, shared fields and nested prefixes.
+
+## Manifest and describe
+
+### CLI description
+
+Import `os` and `github.com/uchaloop/confmaker/v3/confcli` and insert this block immediately before `fx.New` in the same `main`:
+
+```go
+isHandled, err := confcli.Describe(application, os.Args[1:], os.Stdout)
 if err != nil {
 	fmt.Fprintln(os.Stderr, err)
 	os.Exit(1)
 }
-if handled {
+if isHandled {
 	return
 }
 ```
 
 Rebuild and run `./service --describe=env` for a template containing `SERVER_PORT`. The CLI also accepts `json` and `markdown` formats and `--help`. With no arguments, startup continues.
 
-## Loader modes
+### Nested modules
 
-Install exactly one loader option per application. Both modes load every registration during `fx.New`, including configurations with no consumer.
-
-| Loader owner | Loader option | Untagged value | Named Fx value |
-| --- | --- | --- | --- |
-| Fx application | `Module(opts...)` | `Provide[T]` or `ProvideWithOptions[T]` | `ProvideNamed[T]` |
-| Caller | `FromLoader(loader)` | `FromHandle(handle)` | `FromHandleNamed(handle)` |
-
-`Module` creates a fresh loader for each application. For isolated test inputs, pass `confmaker.WithEnv` to `Module`. With `FromLoader`, register configurations on the external loader first and pass handles owned by that loader. Reusing it shares its values and one-shot load result across applications. Mixing modes or supplying an invalid handle fails construction before loading. Treat loaded values, including maps and slices, as read-only.
-
-## Named instances
-
-The registration name controls the default ENV prefix. Only `ProvideNamed` and `FromHandleNamed` also use that name as an Fx tag. To add a second `ServerConfig` in the quick start, import `github.com/uchaloop/confmaker/v3` and replace the `fx.New` call with:
+To group the server registration and its consumer in one Fx scope, replace the
+`application` declaration in the quick start with the following composition.
 
 ```go
-fx.New(
-	confx.Module(),
-	server,
-	confx.ProvideNamed[ServerConfig]("replica", confmaker.WithPrefix("READ_")),
-	fx.Invoke(func(p struct {
-		fx.In
+var application = confx.Declare(
+	confx.Module,
 
-		Primary ServerConfig
-		Replica ServerConfig `name:"replica"`
-	}) {
-		fmt.Println(p.Primary.Port, p.Replica.Port)
-	}),
-).Run()
+	confx.DeclareModule(
+		"server",
+
+		confx.Provide[ServerConfig]("server"),
+
+		fx.Invoke(
+			showServer,
+		),
+	),
+)
 ```
 
-The first value reads `SERVER_PORT` and the replica reads `READ_PORT`. Without the override, the replica reads `REPLICA_PORT`. An unnamed registration has no instance prefix by default. Use `WithPrefix("READ_")` to set one explicitly. `WithPrefix("")` clears the prefix while preserving the registration identity. `WithSharedFields()` omits the instance prefix for shared fields and preserves nested prefixes. Two untagged providers of the same Go type conflict in Fx.
+### Declaration visibility
 
-A nonempty registration name must start and end with a lowercase ASCII letter or digit. Interior characters may also include `_`, `-` and `.`. This rule also applies with `WithPrefix("")`.
+| Option | Runtime | Manifest |
+| --- | --- | --- |
+| `Provide`, `ProvideWithOptions`, `ProvideNamed` | Provides configuration | Includes registration |
+| `Declare`, `DeclareModule` | Preserves Fx scopes | Includes visible nested registrations |
+| `fx.Module`, `fx.Options` | Runs normally | Omits nested declarations |
+| `confx.Options` | Configures the loader | Ignored |
 
-## Manifest and describe
+Use `DeclareModule` at every enclosing module boundary that carries registrations for export. Native Fx wrappers can hide them at any depth. If composition detects a nil option or invalid declaration, both Fx and Manifest report the error and no partial manifest is returned.
 
-`confx.Manifest(modules)` and `HandleDescribe` inspect declarations without building Fx or reading ENV. To include computed defaults, pass `confmaker.IncludeDefaults()` to `Manifest`. User defaults and renderers may perform I/O.
+### Sensitive defaults
 
-Group declarations with `MakeModule` to preserve Fx module scope. Wrap service-only options in `Runtime`. The manifest checks the tree before evaluating defaults and returns `ErrOpaqueOption` with the path and option index for an opaque option outside `Runtime`. Inside `Runtime`, the caller is responsible for keeping opaque wrappers free of configuration declarations. See the [manifest and export guide](https://github.com/uchaloop/confmaker#manifest-and-exports).
+`application.Manifest()` describes registrations without building Fx or loading ENV. Only pass `confmaker.IncludeDefaults()` for defaults safe to evaluate offline. User defaults and renderers can perform I/O.
+
+Mark sensitive fields in every registration with the `secret` ENV option or use `secret.Secret`. Check nested fields in JSON collections too. A declaration hidden by a native Fx wrapper cannot protect a visible default that shares its key. See the [confmaker export guide](https://github.com/uchaloop/confmaker#manifest-and-exports).
 
 ## Availability-based shutdown
 
-An application monitor can publish its completed checks through `confx.AvailabilitySource`.
-For example, if `newWorkerMonitor` returns a monitor that implements
-`WatchAvailability(ctx context.Context, observe func(unavailableSince, checkedAt time.Time))`,
-register it under the same Fx name as the shutdown rule:
+Install `confx.ShutdownModule` once at the root, after infrastructure and before consumers. This fragment uses `time` and a `*workerMonitor` supplied by the application. Use its Fx name or `""` for an untagged source.
 
 ```go
 fx.New(
-	confx.ShutdownModule(),
-	fx.Provide(fx.Annotate(
-		newWorkerMonitor,
-		fx.As(new(confx.AvailabilitySource)),
-		fx.ResultTags(`name:"worker"`),
-	)),
-	confx.StopOnUnavailable[confx.AvailabilitySource]("worker", 2*time.Minute),
+	fx.Provide(
+		makeWorkerMonitor,
+	),
+
+	confx.ShutdownModule,
+	confx.ShutdownOnUnavailable[*workerMonitor]("", 2*time.Minute),
 ).Run()
 ```
 
-The monitor reports the start of the current outage and the time of each completed check.
-A zero outage start indicates recovery. When a check confirms at least two minutes of
-continuous unavailability, the rule requests exit code 1. Install `ShutdownModule` once
-at the Fx root so all rules share one successful shutdown request per lifecycle start.
+Implement `WatchAvailability(ctx context.Context, observe func(error))`. Report completed checks serially and return on cancellation. Rules run concurrently. The threshold must be positive even when the module is absent and the rule stays dormant.
 
-Fx can deliver the signal to some subscribers and still return an error if another subscriber's channel is full. The service may already be stopping. If monitoring continues, the next qualifying observation can retry, and a subscriber can receive the signal again.
+| Observation | Effect |
+| --- | --- |
+| First failure | Starts the outage interval |
+| Success | Resets the interval and clears this rule's pending failure |
+| Failure before the threshold | Continues monitoring |
+| Failure at or beyond the threshold | Requests shutdown with exit code 1 |
+| Successful request | Cancels all watchers for this run |
+| Failed request | Allows retry on the next qualifying failure |
 
-Pass a `func(error)` to `confx.WithShutdownErrorHandler` and add the returned option to the rule to receive the original error from each failed attempt. The handler runs synchronously and should return promptly. A handler shared by several rules must support concurrent calls. Without a handler, qualifying observations still trigger retries and confx does not log failures.
+Fx may deliver a signal to some subscribers even when delivery fails. A retry can signal them again. On stop, confx waits within the stop deadline and returns recorded causes, including pending failures from other rules. Report errors safe to log. See [ExampleShutdownOnUnavailable](example_test.go) for a complete example.
 
-## Errors
+## Errors and diagnostics
 
-Check `app.Err()` after `fx.New`. Construction errors prevent startup, and `app.Start(ctx)` also returns errors from startup hooks. Use `confmaker.ConfigErrors(err)` for structured configuration errors and `errors.Is` for adapter errors such as `confx.ErrLoaderIsNil` and `confx.ErrHandleIsNil`. Handle the original error when Fx rejects the graph. User validation errors may contain values supplied by the validator.
+`app.Run()` manages startup, shutdown and process exit. When managing the lifecycle explicitly, inspect errors at each stage.
+
+| Failure | Inspection |
+| --- | --- |
+| Fx construction | `app.Err()` |
+| Configuration declaration or loading | `confmaker.ConfigErrors(err)` |
+| Nil loader | `errors.Is(err, confx.ErrLoaderIsNil)` |
+| Nil handle | `errors.Is(err, confx.ErrHandleIsNil)` |
+| Late registration | `errors.Is(err, confmaker.ErrRegisteredAfterLoad)` |
+| Startup hook | `app.Start(ctx)` |
+| Shutdown hook | `app.Stop(ctx)` |
+
+Keep the original error when Fx rejects the graph. User validation errors can contain sensitive input.
 
 ## Reference
 

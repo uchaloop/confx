@@ -1,6 +1,6 @@
-Feature: The Fx lifecycle of ShutdownModule and StopOnUnavailable
+Feature: The Fx lifecycle of ShutdownModule and ShutdownOnUnavailable
 
-  # TestStopOnUnavailable
+  # TestShutdownOnUnavailable
   Scenario: Building the application and describing the rule leave the watcher idle
     Given the composition declares ShutdownModule and a rule for the named source primary
     When the caller requests Manifest and builds an Fx application with that source
@@ -8,15 +8,24 @@ Feature: The Fx lifecycle of ShutdownModule and StopOnUnavailable
     When the application completes Start successfully
     Then one watcher starts for primary
 
-  # TestStopOnUnavailable
-  Scenario: Only confirmation from the selected source at the threshold triggers shutdown
-    Given the rule watches primary with a one-minute threshold and the graph also contains replica
-    When replica is unavailable for one minute and primary reports an outage one nanosecond short of a minute
-    Then Fx receives no shutdown request
-    When primary reports recovery with a zero unavailableSince and then reports a new outage
-    Then there is still no shutdown signal
-    When a completed check confirms that the new primary outage has lasted exactly one minute
-    Then app.Wait receives a signal with ExitCode 1
+  # TestShutdownOnUnavailable
+  Scenario: Only the named source runs
+    Given the graph contains primary and replica but only primary has a rule
+    When primary confirms the outage at or beyond the threshold
+    Then app.Wait receives exit code 1 and replica stays idle
+    And Stop returns the original error with the primary source name
+
+  # TestDormantShutdownRule
+  Scenario: Rules without a coordinator remain lazy
+    Given a rule without ShutdownModule
+    When the application starts and stops
+    Then the source constructor never runs
+
+  # TestShutdownOrder
+  Scenario: Sibling modules stop in reverse order
+    Given a pool followed by ShutdownModule and a consumer
+    When the application stops
+    Then the consumer stops before the watcher and the watcher exits before the pool closes
 
   # TestInvalidShutdownRule
   Scenario Outline: The graph build rejects an invalid rule
@@ -28,11 +37,16 @@ Feature: The Fx lifecycle of ShutdownModule and StopOnUnavailable
       | condition                                        | cause                         |
       | the source is missing                            | missing source dependency     |
       | only replica exists and the rule targets primary | missing named source primary  |
-      | ShutdownModule is missing                        | missing coordinator           |
       | the threshold is zero                            | failureAfter must be positive |
       | the threshold is negative                        | failureAfter must be positive |
 
-  # TestShutdownGate, TestTwoRulesShareOneGate, TestShutdownAcrossStarts
+  # TestShutdownRunRequest
+  Scenario: Concurrent requests share a single shutdown delivery
+    Given one shutdown run with a successful Shutdowner
+    When ten goroutines request shutdown on that run
+    Then the Shutdowner is called exactly once
+
+  # TestShutdownAcrossStarts
   Scenario: Rules share one successful shutdown request per application start
     Given two rules in one application receive observations that meet their thresholds
     When both checks complete during the first Start cycle
@@ -43,7 +57,7 @@ Feature: The Fx lifecycle of ShutdownModule and StopOnUnavailable
   # TestStaleShutdownRequest
   Scenario: A stale or canceled request leaves the current cycle's shutdown available
     Given the coordinator has started a new cycle
-    When a request arrives from the previous cycle and another arrives from the current cycle with a canceled context
+    When a request arrives from the previous cycle
     Then the underlying Shutdowner never runs
     When a request arrives from the current cycle with an active context
     Then the underlying Shutdowner runs once

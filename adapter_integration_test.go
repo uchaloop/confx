@@ -9,10 +9,19 @@ import (
 	"go.uber.org/fx"
 )
 
-func TestMakeModuleOption(t *testing.T) {
-	var makeModule func(string, ...fx.Option) fx.Option = confx.MakeModule
-	var option fx.Option = makeModule("server", confx.Provide[ServerConfig]("server"))
-	manifest, err := confx.Manifest([]fx.Option{option})
+func TestDeclareModuleOption(t *testing.T) {
+	var (
+		declareModule func(string, ...fx.Option) confx.Composition = confx.DeclareModule
+		option        fx.Option                                    = declareModule(
+			"server",
+
+			confx.Provide[ServerConfig]("server"),
+		)
+	)
+
+	manifest, err := confx.Declare(
+		option,
+	).Manifest()
 	if err != nil || len(manifest.Configs) != 1 {
 		t.Fatalf("unexpected manifest: %+v err=%v", manifest, err)
 	}
@@ -23,45 +32,74 @@ func TestNamedConfigAdaptersPreserveNames(t *testing.T) {
 		Name string `env:"VALUE"`
 	}
 
-	for _, test := range []struct {
-		name string
-		tag  string
+	tests := []struct {
+		instance string
+		isValid  bool
+		tag      string
 	}{
-		{name: "primary", tag: `name:"primary"`},
-		{name: `service\backend`, tag: `name:"service\\backend"`},
-		{name: `service"db`, tag: `name:"service\"db"`},
-		{name: "line\nfeed", tag: `name:"line\nfeed"`},
-		{name: `db" group:"other`, tag: `name:"db\" group:\"other"`},
-	} {
-		for _, adapter := range []string{"ProvideNamed", "FromHandleNamed"} {
-			t.Run(adapter+"/"+test.name, func(t *testing.T) {
-				env := confmaker.WithEnv(map[string]string{"VALUE": test.name})
-				options := fx.Options(confx.Module(env), confx.ProvideNamed[config](test.name, confmaker.WithPrefix("")))
-				if adapter == "FromHandleNamed" {
+		{instance: "primary", isValid: true, tag: `name:"primary"`},
+		{instance: `service\backend`, tag: `name:"service\\backend"`},
+		{instance: `service"db`, tag: `name:"service\"db"`},
+		{instance: "line\nfeed", tag: `name:"line\nfeed"`},
+		{instance: `db" group:"other`, tag: `name:"db\" group:\"other"`},
+	}
+
+	adapters := []struct {
+		name       string
+		isExternal bool
+	}{
+		{name: "ProvideNamed"},
+		{name: "FromHandleNamed", isExternal: true},
+	}
+
+	for _, tt := range tests {
+		for _, adapter := range adapters {
+			t.Run(adapter.name+"/"+tt.instance, func(t *testing.T) {
+				env := confmaker.WithEnv(map[string]string{"VALUE": tt.instance})
+				var options fx.Option
+
+				if adapter.isExternal {
 					loader := confmaker.MakeLoader(env)
-					options = fx.Options(confx.FromLoader(loader), confx.FromHandleNamed(loader.Register[config](test.name, confmaker.WithPrefix(""))))
+					options = fx.Options(
+						confx.FromLoader(loader),
+						confx.FromHandleNamed(loader.Register[config](tt.instance, confmaker.WithPrefix(""))),
+					)
+				} else {
+					options = fx.Options(
+						confx.Module,
+						confx.Options(env),
+						confx.ProvideNamed[config](tt.instance, confmaker.WithPrefix("")),
+					)
 				}
 
 				var got config
+
 				app := fx.New(
 					fx.NopLogger,
 					options,
-					fx.Invoke(fx.Annotate(func(c config) { got = c }, fx.ParamTags(test.tag))),
+
+					fx.Invoke(
+						fx.Annotate(
+							func(c config) { got = c },
+							fx.ParamTags(tt.tag),
+						),
+					),
 				)
 
-				if test.name != "primary" {
+				if !tt.isValid {
 					problem, isConfigError := errors.AsType[*confmaker.ConfigError](app.Err())
 					if !isConfigError || problem.Kind != confmaker.ErrorDeclaration {
 						t.Fatalf("want declaration error: %v", app.Err())
 					}
+
 					return
 				}
 
 				if err := app.Err(); err != nil {
 					t.Fatal(err)
 				}
-				if got.Name != test.name {
-					t.Fatalf("wrong config injected: got %q, want %q", got.Name, test.name)
+				if got.Name != tt.instance {
+					t.Fatalf("wrong config injected: got %q, want %q", got.Name, tt.instance)
 				}
 			})
 		}

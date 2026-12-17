@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/uchaloop/confmaker/v3/confcli"
 	"go.uber.org/fx"
 )
 
@@ -15,50 +17,49 @@ type appFailWriter struct{ err error }
 
 func (w appFailWriter) Write([]byte) (int, error) { return 0, w.err }
 
-// Scenario: The application can continue startup when no arguments are supplied
-// Given the caller supplies an Fx option that cannot be represented in a manifest
-// When the caller invokes HandleDescribe without arguments
-// Then it returns false with no error and produces no output
-func TestHandleDescribeContinuesWithoutArgs(t *testing.T) {
+func TestDescribeContinuesWithoutArgs(t *testing.T) {
 	var out bytes.Buffer
-	handled, err := HandleDescribe(nil, &out, fx.Module("opaque"))
+
+	isHandled, err := confcli.Describe(Declare(
+		nil,
+	), nil, &out)
 
 	require.NoError(t, err)
-	assert.False(t, handled)
+	assert.False(t, isHandled)
 	assert.Empty(t, out.String())
 }
 
-// Scenario: Help is available even when the modules cannot be described
-// Given the caller supplies an Fx option that cannot be represented in a manifest
-// When the caller requests --help
-// Then it returns true with no error
-// And the help text describes the describe flag
-func TestHandleDescribeHelpSkipsManifest(t *testing.T) {
+func TestDescribeHelpSkipsManifest(t *testing.T) {
 	var out bytes.Buffer
-	handled, err := HandleDescribe([]string{"--help"}, &out, fx.Module("opaque"))
+
+	isHandled, err := confcli.Describe(Declare(
+		nil,
+	), []string{"--help"}, &out)
 
 	require.NoError(t, err)
-	assert.True(t, handled)
+	assert.True(t, isHandled)
 	assert.Contains(t, out.String(), "describe")
 }
 
-// Scenario Outline: Describe the schema in the selected format
-// Given the server registration has a Port field with key SERVER_PORT and a default supplied by SetDefaults
-// When the caller requests --describe=<format>
-// Then it returns true with no error
-// And the output contains <representation>
-// And neither SetDefaults nor the application's runtime components run
-func TestHandleDescribeFormats(t *testing.T) {
+func TestDescribeFormats(t *testing.T) {
 	for _, format := range []string{"env", "markdown", "json"} {
 		t.Run(format, func(t *testing.T) {
 			defaultsCalls = 0
-			module := MakeModule("server", Provide[defaultConfig]("server"), Runtime(fx.Invoke(func() { t.Fatal("description constructed Fx") })))
+			module := DeclareModule(
+				"server",
+
+				Provide[defaultConfig]("server"),
+
+				fx.Invoke(
+					func() { t.Fatal("description constructed Fx") },
+				),
+			)
 			var out bytes.Buffer
 
-			handled, err := HandleDescribe([]string{"--describe=" + format}, &out, module)
+			isHandled, err := confcli.Describe(module, []string{"--describe=" + format}, &out)
 
 			require.NoError(t, err)
-			assert.True(t, handled)
+			assert.True(t, isHandled)
 			assert.Zero(t, defaultsCalls)
 			switch format {
 			case "env":
@@ -67,8 +68,13 @@ func TestHandleDescribeFormats(t *testing.T) {
 				assert.Contains(t, out.String(), "\n| `SERVER_PORT` | `Port` | `int` |")
 			case "json":
 				var doc struct {
-					Configs []struct{ Variables []struct{ Name string } }
+					Configs []struct {
+						Variables []struct {
+							Name string `json:"name"`
+						} `json:"variables"`
+					} `json:"configs"`
 				}
+
 				require.NoError(t, json.Unmarshal(out.Bytes(), &doc))
 				require.Len(t, doc.Configs, 1)
 				require.Len(t, doc.Configs[0].Variables, 1)
@@ -78,70 +84,64 @@ func TestHandleDescribeFormats(t *testing.T) {
 	}
 }
 
-// Scenario Outline: An invalid argument produces an error before any output
-// Given the application declares a configuration
-// When the caller supplies <argument>
-// Then it returns false with an error and produces no output
-func TestHandleDescribeRejectsInvalidArgs(t *testing.T) {
+func TestDescribeRejectsInvalidArgs(t *testing.T) {
 	for _, arg := range []string{"--describe=invalid", "--unknown", "unexpected"} {
 		t.Run(arg, func(t *testing.T) {
 			defaultsCalls = 0
 			var out bytes.Buffer
-			module := MakeModule("server", Provide[defaultConfig]("server"), Runtime(fx.Invoke(func() { t.Fatal("invalid request constructed Fx") })))
 
-			handled, err := HandleDescribe([]string{arg}, &out, module)
+			module := DeclareModule(
+				"server",
+
+				Provide[defaultConfig]("server"),
+
+				fx.Invoke(
+					func() { t.Fatal("invalid request constructed Fx") },
+				),
+			)
+
+			isHandled, err := confcli.Describe(module, []string{arg}, &out)
 
 			require.Error(t, err)
-			assert.False(t, handled)
+			assert.False(t, isHandled)
 			assert.Empty(t, out.String())
 			assert.Zero(t, defaultsCalls)
 		})
 	}
 }
 
-// Scenario Outline: The caller can identify a write error
-// Given the output writer returns a known write error
-// When the caller requests <mode>
-// Then it returns false and errors.Is matches the write error
-func TestHandleDescribeWriterError(t *testing.T) {
+func TestDescribeWriterError(t *testing.T) {
 	for _, arg := range []string{"-help", "-describe=json"} {
 		t.Run(arg, func(t *testing.T) {
-			cause := errors.New("output unavailable")
-			handled, err := HandleDescribe([]string{arg}, appFailWriter{err: cause})
+			errOutput := errors.New("output unavailable")
+			isHandled, err := confcli.Describe(Declare(), []string{arg}, appFailWriter{err: errOutput})
 
-			require.ErrorIs(t, err, cause)
-			assert.False(t, handled)
+			require.ErrorIs(t, err, errOutput)
+			assert.False(t, isHandled)
 		})
 	}
 }
 
-// Scenario Outline: A request can be handled without an output writer
-// Given the output writer is nil and the composition is valid
-// When the caller requests <mode>
-// Then it returns true with no error
-func TestHandleDescribeNilWriter(t *testing.T) {
+func TestDescribeDiscardWriter(t *testing.T) {
 	for _, arg := range []string{"--help", "--describe=json"} {
 		t.Run(arg, func(t *testing.T) {
-			handled, err := HandleDescribe([]string{arg}, nil, Provide[config]("server"))
+			isHandled, err := confcli.Describe(Declare(
+				Provide[config]("server"),
+			), []string{arg}, io.Discard)
 
 			require.NoError(t, err)
-			assert.True(t, handled)
+			assert.True(t, isHandled)
 		})
 	}
 }
 
-// Scenario: The CLI receives composition errors
-// Given an opaque fx.Module hides a registration
-// When the caller requests --describe=json
-// Then it returns false and the error matches ErrOpaqueOption
-// And the output is empty
-func TestHandleDescribePropagatesManifestError(t *testing.T) {
-	module := fx.Module("opaque", Provide[config]("server"))
+func TestDescribePropagatesManifestError(t *testing.T) {
 	var out bytes.Buffer
 
-	handled, err := HandleDescribe([]string{"--describe=json"}, &out, module)
-
-	require.ErrorIs(t, err, ErrOpaqueOption)
-	assert.False(t, handled)
+	isHandled, err := confcli.Describe(Declare(
+		nil,
+	), []string{"--describe=json"}, &out)
+	require.ErrorContains(t, err, "nil option")
+	assert.False(t, isHandled)
 	assert.Empty(t, out.String())
 }

@@ -89,3 +89,15 @@ Feature: External loaders and their registrations in Fx
     Given an external loader has already loaded successfully
     When FromLoader and Provide are used in the same app
     Then fx.App.Err reports mixed registration modes
+
+  # TestConcurrentExternalRegistrations
+  Scenario: Applications share an external loader with two handles of one type
+    Given a loader owns primary and replica registrations
+    When concurrent applications reuse the same FromHandle and FromHandleNamed options
+    Then every application receives the primary and replica values under the correct Fx tags
+
+  # TestForeignHandleWithWrappedRegistrationError
+  Scenario: A validation failure wraps the late registration marker
+    Given a handle whose owner failed validation with a wrapped ErrRegisteredAfterLoad
+    When FromHandle or FromHandleNamed pairs the handle with another loader
+    Then Fx reports an ownership error and does not expose the wrapped marker

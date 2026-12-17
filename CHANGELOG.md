@@ -4,6 +4,35 @@ All notable changes to this module are documented in this file.
 
 Entries are grouped by version and change type, with the newest version first.
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking**. Build the application with `Declare` and replace `MakeModule` with
+  `DeclareModule`. Pass runtime-only Fx options directly instead of wrapping them
+  in `Runtime`. Native Fx wrappers hide nested declarations. Removed `ErrOpaqueOption`.
+
+- **Breaking**. Replace `confx.Manifest` with `application.Manifest()` and
+  `confx.HandleDescribe` with `confcli.Describe(application, args, writer)`.
+
+- **Breaking**. Replace `confx.Module()` with `confx.Module`. Move loader options to
+  `confx.Options(opts...)` or provide one untagged `[]confmaker.LoaderOption` via Fx.
+  Each application still creates its own loader.
+
+- **Breaking**. Register `ShutdownModule` as a value and replace `StopOnUnavailable`
+  with `ShutdownOnUnavailable`. Sources report completed checks via `func(error)`.
+  The coordinator tracks outages and cancels all watchers after a successful request.
+  Remove `WithShutdownErrorHandler` and `ShutdownOption`. Fx receives the outage
+  cause through `OnStop` and reports pending delivery failures on shutdown.
+
+- Updated confmaker to v3.1.0. JSON collections can contain structs. Invalid
+  input for newly supported types now produces `ErrorParse` during loading.
+
+### Fixed
+
+- Preserved pending outage and delivery errors from other rules when a
+  shutdown request succeeds.
+
 ## [0.9.0] - 2026-12-09
 
 ### Added
@@ -232,4 +261,5 @@ Entries are grouped by version and change type, with the newest version first.
 [0.7.0]: https://github.com/uchaloop/confx/compare/v0.6.2...v0.7.0
 [0.8.0]: https://github.com/uchaloop/confx/compare/v0.7.0...v0.8.0
 [0.8.1]: https://github.com/uchaloop/confx/compare/v0.8.0...v0.8.1
+[Unreleased]: https://github.com/uchaloop/confx/compare/v0.9.0...HEAD
 [0.9.0]: https://github.com/uchaloop/confx/compare/v0.8.1...v0.9.0

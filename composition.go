@@ -1,21 +1,29 @@
 package confx
 
 import (
-	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 
 	"github.com/uchaloop/confmaker/v3"
+	"github.com/uchaloop/confmaker/v3/confcli"
 	"go.uber.org/fx"
 )
 
-// ErrOpaqueOption means Manifest cannot inspect an option. Use MakeModule for
-// configuration modules and Runtime for options containing no registrations.
-var ErrOpaqueOption = errors.New("opaque option")
+// Composition supplies Fx options and describes their explicit configuration
+// declarations offline. Pass it to fx.New or confcli.Describe.
+//
+// Manifest creates a fresh loader on each call without running Fx or loading ENV.
+// It ignores [Options]. confmaker.IncludeDefaults may run user code.
+// A composition can be reused concurrently. Shared callbacks and any state
+// they capture must support concurrent use.
+//
+// Mark sensitive fields in each registration. Declarations hidden by native
+// Fx wrappers cannot contribute to redaction of shared defaults.
+type Composition interface {
+	fx.Option
+	confcli.ManifestSource
+}
 
-// optionBridge promotes Fx's sealed Option interface without exposing a mutable
-// embedded Option field on moduleSpec.
 type optionBridge interface{ fx.Option }
 
 type declaredOption struct {
@@ -24,140 +32,82 @@ type declaredOption struct {
 	err      error
 }
 
-type standaloneOption struct{ optionBridge }
-
-// moduleSpec preserves declarations and the original Fx module scope.
-type moduleSpec struct {
+type composition struct {
 	optionBridge
-	name    string
-	options []fx.Option
+	registrations []func(*confmaker.Loader)
+	err           error
 }
 
-// MakeModule groups declarations and runtime options, preserving Fx scopes.
-// Manifest rejects opaque options unless explicitly enclosed in Runtime.
-func MakeModule(name string, opts ...fx.Option) fx.Option {
-	opts = slices.Clone(opts)
-	option := fx.Module(name, opts...)
-	if err := inspectOptions(
-		opts,
-		name,
-		false,
-		nil,
-	); err != nil {
-		option = fx.Error(err)
-	}
-
-	return &moduleSpec{
-		optionBridge: option,
-		name:         name,
-		options:      opts,
-	}
+// Declare groups options like fx.Options. Manifest sees direct [Provide],
+// [ProvideWithOptions] and [ProvideNamed] registrations and nested compositions.
+// Native fx.Options and fx.Module hide their contents from Manifest.
+// A nil option or declaration error detected during composition discards all
+// registrations. Both Manifest and fx.New report the error.
+func Declare(opts ...fx.Option) Composition {
+	return compose("", false, opts)
 }
 
-func inspectOptions(
-	opts []fx.Option,
-	path string,
-	isStrict bool,
-	declarations *[]func(*confmaker.Loader),
-) error {
+// DeclareModule preserves the scope of fx.Module and collects declarations
+// using the same rules as Declare. Use it at each enclosing module boundary.
+// Composition errors retain the enclosing module names and their original cause.
+func DeclareModule(name string, opts ...fx.Option) Composition {
+	return compose(name, true, opts)
+}
+
+func compose(name string, isScoped bool, opts []fx.Option) Composition {
+	var registrations []func(*confmaker.Loader)
+
 	for i, opt := range opts {
-		location := fmt.Sprintf("%s/options[%d]", path, i)
-		if isNilOption(opt) {
-			return fmt.Errorf("nil option at %s", location)
-		}
+		var err error
 
-		switch opt := opt.(type) {
+		switch o := opt.(type) {
+		case nil:
+			err = fmt.Errorf("nil option at index %d", i)
 		case declaredOption:
-			if opt.err != nil {
-				return fmt.Errorf("%s: %w", location, opt.err)
+			err = o.err
+			if err == nil {
+				registrations = append(registrations, o.register)
+			}
+		case *composition:
+			err = o.err
+			if err == nil {
+				registrations = append(registrations, o.registrations...)
+			}
+		}
+		if err != nil {
+			if isScoped {
+				err = fmt.Errorf("module %q: %w", name, err)
 			}
 
-			if declarations != nil {
-				*declarations = append(*declarations, opt.register)
-			}
-		case *moduleSpec:
-			if opt.optionBridge == nil {
-				return fmt.Errorf("invalid module at %s", location)
-			}
-
-			if err := inspectOptions(
-				opt.options,
-				location+"/"+opt.name,
-				isStrict,
-				declarations,
-			); err != nil {
-				return err
-			}
-		case runtimeOption:
-			if opt.err != nil {
-				return fmt.Errorf("%s: %w", location, opt.err)
-			}
-		case standaloneOption:
-			return fmt.Errorf("standalone loader or handle option at %s; use Provide with this composition", location)
-		default:
-			if isStrict {
-				return fmt.Errorf("%w at %s; use MakeModule or explicitly mark service options with Runtime", ErrOpaqueOption, location)
-			}
+			return &composition{optionBridge: fx.Error(err), err: err}
 		}
 	}
 
-	return nil
-}
-
-func isNilOption(opt fx.Option) bool {
-	if opt == nil {
-		return true
-	}
-
-	value := reflect.ValueOf(opt)
-	switch value.Kind() {
-	case reflect.Pointer, reflect.Interface, reflect.Func, reflect.Map, reflect.Slice, reflect.Chan:
-		return value.IsNil()
-	}
-
-	return false
-}
-
-type runtimeOption struct {
-	optionBridge
-	err error
-}
-
-// Runtime marks options as containing no configuration declarations. Manifest
-// skips them; Fx applies them normally in their original module scope. Known
-// direct configuration options and nil options are rejected. Registrations
-// hidden inside opaque fx.Options or fx.Module cannot be detected: callers must
-// not hide them here. Argument evaluation and package init run normally in Go.
-func Runtime(opts ...fx.Option) fx.Option {
+	result := &composition{registrations: registrations}
 	opts = slices.Clone(opts)
-	err := checkRuntimeOptions(opts)
+	if isScoped {
+		result.optionBridge = fx.Module(
+			name,
 
-	var option fx.Option = fx.Options(opts...)
-	if err != nil {
-		option = fx.Error(err)
+			opts...,
+		)
+	} else {
+		result.optionBridge = fx.Options(
+			opts...,
+		)
 	}
 
-	return runtimeOption{
-		optionBridge: option,
-		err:          err,
-	}
+	return result
 }
 
-func checkRuntimeOptions(opts []fx.Option) error {
-	for i, opt := range opts {
-		if isNilOption(opt) {
-			return fmt.Errorf("nil Runtime option at index %d", i)
-		}
-
-		switch opt := opt.(type) {
-		case declaredOption, *moduleSpec, standaloneOption:
-			return fmt.Errorf("configuration option inside Runtime at index %d", i)
-		case runtimeOption:
-			if opt.err != nil {
-				return opt.err
-			}
-		}
+func (c *composition) Manifest(opts ...confmaker.ManifestOption) (confmaker.ManifestResult, error) {
+	if c.err != nil {
+		return confmaker.ManifestResult{}, c.err
+	}
+	loader := confmaker.MakeLoader()
+	for _, register := range c.registrations {
+		register(loader)
 	}
 
-	return nil
+	return loader.Manifest(opts...)
 }

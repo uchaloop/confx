@@ -33,7 +33,6 @@ Feature: Configuration diagnostics during Fx app construction
     And changing the variable name in the first report leaves APP_HOST intact in the second
 
   # TestConcurrentModuleReuse
-  # TestConcurrentCompositionReuse
   Scenario: Concurrent apps compute their configurations independently
     Given a shared option includes Module and Provide for a type whose SetDefaults assigns the next number
     When two apps call fx.New concurrently and receive the config
