@@ -6,6 +6,8 @@ Entries are grouped by version and change type, with the newest version first.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-17
+
 ### Changed
 
 - **Breaking**. Build the application with `Declare` and replace `MakeModule` with
@@ -245,6 +247,14 @@ Entries are grouped by version and change type, with the newest version first.
 - Published the initial standalone release of the confx Uber Fx adapter.
 - Established an independent module, dependencies, tests and release workflow.
 
+[Unreleased]: https://github.com/uchaloop/confx/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/uchaloop/confx/compare/v0.9.0...v0.10.0
+[0.9.0]: https://github.com/uchaloop/confx/compare/v0.8.1...v0.9.0
+[0.8.1]: https://github.com/uchaloop/confx/compare/v0.8.0...v0.8.1
+[0.8.0]: https://github.com/uchaloop/confx/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/uchaloop/confx/compare/v0.6.2...v0.7.0
+[0.6.2]: https://github.com/uchaloop/confx/compare/v0.6.1...v0.6.2
+[0.6.1]: https://github.com/uchaloop/confx/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/uchaloop/confx/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/uchaloop/confx/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/uchaloop/confx/compare/v0.4.1...v0.5.0
@@ -253,13 +263,3 @@ Entries are grouped by version and change type, with the newest version first.
 [0.3.0]: https://github.com/uchaloop/confx/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/uchaloop/confx/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/uchaloop/confx/releases/tag/v0.1.0
-
-[0.6.1]: https://github.com/uchaloop/confx/compare/v0.6.0...v0.6.1
-
-[0.6.2]: https://github.com/uchaloop/confx/compare/v0.6.1...v0.6.2
-
-[0.7.0]: https://github.com/uchaloop/confx/compare/v0.6.2...v0.7.0
-[0.8.0]: https://github.com/uchaloop/confx/compare/v0.7.0...v0.8.0
-[0.8.1]: https://github.com/uchaloop/confx/compare/v0.8.0...v0.8.1
-[Unreleased]: https://github.com/uchaloop/confx/compare/v0.9.0...HEAD
-[0.9.0]: https://github.com/uchaloop/confx/compare/v0.8.1...v0.9.0

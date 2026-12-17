@@ -16,8 +16,6 @@ go get github.com/uchaloop/confx
 
 ## Quick start
 
-These examples use the development version of confx. For a released version, read the README at its Git tag.
-
 Save this as `main.go` in your application module.
 
 ```go
