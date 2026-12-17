@@ -38,69 +38,32 @@ See [Secret integration tests](#secret-integration-tests) for coverage with real
 
 ## Branches and commits
 
-Use descriptive branches such as `feat/shared-fields`, `fix/registration` or
-`docs/examples`. Start commit subjects with the full source branch name, a colon
-and a short English description. Use `release/x.y.z` only for release preparation.
-Confx has independent v0.x versioning; core versions do not determine its tag.
+Use focused branches such as `feat/shared-fields`, `fix/registration`, `docs/examples` or `ci/library-checks`. Start commit subjects with the full source branch name, a colon and a short English description.
+
+Prepare a regular release in `chore/prepare-vX.Y.Z` through a PR into `main`. Sign the tag on the verified commit after merge and successful push CI. Reserve `release/X.Y.Z` for fixes to older lines. Create it from the previous published tag on that line and merge a fix PR into it. Version confx independently of confmaker.
 
 ## Verification
 
-During development, a local workspace can supply unpublished sibling libraries.
-Keep developer-specific paths out of version control.
-
-Before release, run the CI checks against published dependencies from the repository root:
+A local workspace may supply unpublished dependencies during development. Keep local paths out of version control. From the repository root, check published dependencies with the Staticcheck version pinned in [CI](.github/workflows/ci.yml).
 
 ```sh
-GOWORK=off go mod tidy -diff
-GOWORK=off go build ./...
-GOWORK=off go vet ./...
-GOWORK=off go test -race ./...
+export GOWORK=off
+go mod tidy -diff
+go build ./...
+go vet ./...
+staticcheck ./...
+go test -count=1 -race -cover -timeout=3m ./...
 ```
 
-Keep the module checksums in `go.sum` up to date.
+The root test command includes examples and secret integration tests. CI also checks minimum Go version changes and toolchain directives against the base revision.
 
-## Changelog style
+## Changelog
 
-Use the same format in confmaker, confx and secret:
-
-- Keep newest versions first. Use `## [x.y.z] - Unreleased` once the target version
-  is known, or `## [Unreleased]` before choosing it. Do not add a separate target
-  release paragraph. Version headings omit `v`; Git tags include it.
-- At publication, replace `Unreleased` with the actual release date in
-  `YYYY-MM-DD` format. Do not infer publication dates from commit dates. Preserve
-  undated historical entries when the release date cannot be verified.
-- Group entries under `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`,
-  `Security`, in that order. Omit empty categories, even for small releases.
-- Write in English, using past-tense opening verbs such as `Added`, `Changed`,
-  `Removed` and `Fixed`. Each bullet describes one user-visible change, normally
-  in one or two sentences. Include internal work only when it explains a useful
-  result. Preserve necessary historical compatibility and retraction notes.
-- Prefix incompatible changes with `**Breaking:**` in their normal category and
-  explain the replacement or required action when applicable. Do not duplicate
-  them in a separate breaking-changes section.
-- Define heading links at the bottom of the file. An unreleased target compares
-  the last released tag with `HEAD`; a released version compares its predecessor
-  with its tag. Link the first release to its release page. Preserve explicit
-  historical exceptions for retracted or incorrectly tagged versions.
-- Separate headings, paragraphs and lists with one blank line. Wrap continuation
-  lines consistently and format API names as inline code.
-
-Example before publication:
-
-```markdown
-## [Unreleased]
-
-### Added
-
-- Added support for shared ENV fields in named Fx registrations.
-
-### Changed
-
-- **Breaking:** Changed manifest descriptions to skip default evaluation.
-  Use `confmaker.IncludeDefaults()` to include defaults.
-
-[Unreleased]: https://github.com/uchaloop/confx/compare/v0.8.1...HEAD
-```
+- Add user-visible changes under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md). Write in English and start entries with past-tense verbs.
+- Use Added, Changed, Deprecated, Removed, Fixed and Security in that order. Omit empty categories.
+- Mark incompatible changes with **Breaking** and explain how to migrate.
+- In the release PR, move entries to a dated `## [X.Y.Z] - YYYY-MM-DD` section before tagging. Keep the newest releases first.
+- Keep the Unreleased comparison first in the footer, from the highest release tag to HEAD. List versions below it in descending SemVer order. Compare each tag with its predecessor and link the first release to its release page.
 
 ## Secret integration tests
 
