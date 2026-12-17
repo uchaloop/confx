@@ -1,19 +1,19 @@
-Feature: Describing configuration with HandleDescribe before Fx starts
+Feature: Describing configuration with Describe before Fx starts
 
-  # TestHandleDescribeContinuesWithoutArgs
+  # TestDescribeContinuesWithoutArgs
   Scenario: The application can continue startup when no arguments are supplied
-    Given the caller supplies an Fx option that cannot be represented in a manifest
-    When the caller invokes HandleDescribe without arguments
+    Given the caller passes Declare(nil), which contains an invalid nil option
+    When the caller invokes Describe without arguments
     Then it returns false with no error and produces no output
 
-  # TestHandleDescribeHelpSkipsManifest
+  # TestDescribeHelpSkipsManifest
   Scenario: Help is available even when the modules cannot be described
-    Given the caller supplies an Fx option that cannot be represented in a manifest
+    Given the caller passes Declare(nil), which contains an invalid nil option
     When the caller requests --help
     Then it returns true with no error
     And the help text describes the describe flag
 
-  # TestHandleDescribeFormats
+  # TestDescribeFormats
   Scenario Outline: Describe the schema in the selected format
     Given the server registration has a Port field with key SERVER_PORT and a default supplied by SetDefaults
     When the caller requests --describe=<format>
@@ -27,7 +27,7 @@ Feature: Describing configuration with HandleDescribe before Fx starts
       | markdown | a table row with SERVER_PORT, field Port and type int |
       | json     | a JSON manifest containing the SERVER_PORT variable   |
 
-  # TestHandleDescribeRejectsInvalidArgs
+  # TestDescribeRejectsInvalidArgs
   Scenario Outline: An invalid argument produces an error before any output
     Given the application declares a configuration
     When the caller supplies <argument>
@@ -39,7 +39,7 @@ Feature: Describing configuration with HandleDescribe before Fx starts
       | --unknown          |
       | unexpected         |
 
-  # TestHandleDescribeWriterError
+  # TestDescribeWriterError
   Scenario Outline: The caller can identify a write error
     Given the output writer returns a known write error
     When the caller requests <mode>
@@ -50,9 +50,9 @@ Feature: Describing configuration with HandleDescribe before Fx starts
       | -help          |
       | -describe=json |
 
-  # TestHandleDescribeNilWriter
+  # TestDescribeDiscardWriter
   Scenario Outline: A request can be handled without an output writer
-    Given the output writer is nil and the composition is valid
+    Given the output writer is io.Discard and the composition is valid
     When the caller requests <mode>
     Then it returns true with no error
 
@@ -61,14 +61,14 @@ Feature: Describing configuration with HandleDescribe before Fx starts
       | --help          |
       | --describe=json |
 
-  # TestHandleDescribePropagatesManifestError
+  # TestDescribePropagatesManifestError
   Scenario: The CLI receives composition errors
-    Given an opaque fx.Module hides a registration
+    Given the composition contains a nil option
     When the caller requests --describe=json
-    Then it returns false and the error matches ErrOpaqueOption
+    Then it returns false and the error identifies the nil option
     And the output is empty
 
-  # integration/secret: TestHandleDescribeSecret
+  # TestDescribeSecret
   Scenario: The description hides secret field values
     Given the environment and SetDefaults each supply a secret value for the secret field APP_TOKEN
     When the application describes the configuration in env, markdown and json formats

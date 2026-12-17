@@ -1,4 +1,4 @@
-Feature: Building an offline manifest of declared registrations with confx.Manifest
+Feature: Building an offline manifest of declared registrations with Composition.Manifest
 
   # TestManifestSkipsDefaults
   Scenario: Manifest skips default evaluation by default
@@ -17,7 +17,7 @@ Feature: Building an offline manifest of declared registrations with confx.Manif
   Scenario: The schema is available regardless of environment values or Fx startup
     Given a nested module declares an integer field for SERVER_PORT
     And SERVER_PORT has a nonnumeric value in the environment
-    And the composition contains an Fx constructor and invocation marked as Runtime
+    And the composition contains an Fx constructor and invocation
     When the application requests Manifest
     Then the manifest includes the registration and SERVER_PORT without a decoding error
     And neither the Fx constructor nor the invocation runs
@@ -27,13 +27,6 @@ Feature: Building an offline manifest of declared registrations with confx.Manif
     Given the module list is empty
     When the application requests Manifest
     Then the call succeeds with zero registrations
-
-  # TestOpaqueOptionsRejectedBeforeDefaults
-  Scenario: An opaque option prevents a partial result
-    Given an opaque Fx option follows a valid registration in the nested module child
-    When the application requests Manifest with IncludeDefaults
-    Then the error matches ErrOpaqueOption and identifies the path to the option in child
-    And the manifest contains no registrations and SetDefaults never runs
 
   # TestManifestNamedRegistrations
   Scenario: Named instances retain their effective environment keys
@@ -48,7 +41,7 @@ Feature: Building an offline manifest of declared registrations with confx.Manif
     When the application requests Manifest
     Then the call returns a duplicate registration error
 
-  # integration/secret: TestHandleDescribeSecret
+  # TestDescribeSecret
   Scenario: IncludeDefaults redacts a secret default value
     Given a registration contains a secret APP_TOKEN with a default value
     When the application requests Manifest with IncludeDefaults

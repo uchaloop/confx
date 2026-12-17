@@ -1,7 +1,6 @@
 Feature: Registering configs with Module, Provide, ProvideWithOptions, and ProvideNamed
 
-  # TestDefaultPrefixProviders, TestProvidePrefixOverridePreservesInstanceName,
-  # TestProvideNamedTagsInstance, TestNamedConfigAdaptersPreserveNames
+  # TestDefaultPrefixProviders, TestProvidePrefixOverridePreservesInstanceName, TestProvideNamedTagsInstance
   Scenario Outline: Registration name, resolved ENV key, and Fx tag are independent
     Given the Host field has the tag env:"SERVICE_HOST,required"
     And Module receives distinct values for the base, derived, and overridden keys through WithEnv
@@ -70,7 +69,21 @@ Feature: Registering configs with Module, Provide, ProvideWithOptions, and Provi
     When both apps request the config using the same resolved key
     Then each receives the value from its own environment
 
-  # TestProviderDeclarationErrors, TestNamedConfigAdaptersPreserveNames
+  # TestNamedConfigAdaptersPreserveNames
+  Scenario Outline: Named adapters preserve valid names and reject invalid declarations
+    Given VALUE contains <instance> and the configuration has an empty prefix
+    When each of ProvideNamed and FromHandleNamed registers that instance for a matching fx.ParamTags consumer
+    Then <outcome>
+
+    Examples:
+      | instance                        | outcome                                     |
+      | primary                         | the consumer receives the value primary     |
+      | a name containing a backslash   | fx.App.Err reports a declaration error      |
+      | a name containing a quote       | fx.App.Err reports a declaration error      |
+      | a name containing a newline     | fx.App.Err reports a declaration error      |
+      | a name containing a group tag   | fx.App.Err reports a declaration error      |
+
+  # TestProviderDeclarationErrors
   Scenario Outline: Manifest and fx.App.Err both expose declaration errors
     Given a module being described uses <declaration>
     When Manifest is requested and an Fx graph is built separately with Module
@@ -83,3 +96,43 @@ Feature: Registering configs with Module, Provide, ProvideWithOptions, and Provi
       | Provide("UPPER")                      | invalid registration name   |
       | ProvideWithOptions("UPPER")           | invalid registration name   |
       | ProvideNamed("UPPER", WithPrefix("")) | invalid registration name   |
+
+  # TestLoaderOptionsIsolation
+  Scenario: Concurrent applications use independent loader inputs
+    Given applications share Module and a registration
+    When each supplies a different ENV through Options, fx.Supply or fx.Provide
+    Then each receives its own value
+    And changing the input slice after Options does not change its snapshot
+
+  # TestLoaderOptionsGraph
+  Scenario: Fx rejects conflicting or cyclic loader providers
+    Given one application-owned loader
+    When options are provided twice or depend on a configuration loaded by that loader
+    Then graph construction reports the native Fx error
+
+  # TestLoaderOptionsDescription
+  Scenario: Loader options only run during app construction
+    Given Options registers a diagnostic callback
+    When Manifest and Describe inspect the configuration
+    Then the callback has not run
+    When fx.New installs Module and Options without any registrations
+    Then the callback runs once
+
+  # TestRegistrationLoadsBeforeDomainInvoke
+  Scenario: An unused invalid registration prevents later domain work
+    Given a domain registers a required field before a local Invoke
+    And the root installs Module after that domain
+    When the field is missing
+    Then the application reports the missing key before executing the local Invoke
+
+  # TestEarlyConsumerRequiresModule
+  Scenario: An early consumer requests a configuration without Module
+    Given a child consumes a configuration provided at the root
+    When the graph has no loader
+    Then the diagnostic identifies the configuration type and the missing loader
+
+  # TestConcurrentNamedRegistrations
+  Scenario: Sibling registrations keep their application and instance identities
+    Given two sibling modules expose the same type with and without a name
+    When concurrent applications reuse those modules with different environments
+    Then each application receives its own primary and replica values

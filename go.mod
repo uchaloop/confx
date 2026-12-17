@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/stretchr/testify v1.8.1
-	github.com/uchaloop/confmaker/v3 v3.0.0
+	github.com/uchaloop/confmaker/v3 v3.1.0
 	github.com/uchaloop/secret/v2 v2.2.0
 	go.uber.org/fx v1.24.0
 )

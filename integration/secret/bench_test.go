@@ -11,7 +11,6 @@ import (
 	"go.uber.org/fx"
 )
 
-// benchPool and benchConfig exercise a realistic config with the real secret type.
 type benchPool struct {
 	MaxConns        int32         `env:"MAX_CONNS"`
 	MinConns        int32         `env:"MIN_CONNS"`
@@ -38,31 +37,47 @@ func (c *benchConfig) SetDefaults() {
 	c.Pool.MaxConnLifetime = time.Hour
 }
 
-// BenchmarkModuleStart builds an Fx application with six populated instances.
+// BenchmarkModuleGraphWithSecrets builds an Fx application with six populated instances.
 // Options are prepared outside the measured loop.
-func BenchmarkModuleStart(b *testing.B) {
-	env := make(map[string]string)
+func BenchmarkModuleGraphWithSecrets(b *testing.B) {
+	const instances = 6
+
+	values := map[string]string{
+		"HOST":                    "localhost",
+		"DATABASE":                "test",
+		"USER":                    "app",
+		"PASSWORD":                "benchmark-secret",
+		"APP_NAME":                "worker",
+		"BROKERS":                 `["a:9092","b:9092","c:9092"]`,
+		"LABELS":                  `{"env":"test","team":"core"}`,
+		"POOL_MAX_CONNS":          "20",
+		"POOL_MIN_CONNS":          "2",
+		"POOL_MIN_IDLE_CONNS":     "1",
+		"POOL_MAX_CONN_LIFETIME":  "1h",
+		"POOL_MAX_CONN_IDLE_TIME": "5m",
+		"POOL_HEALTH_PERIOD":      "30s",
+	}
+	env := make(map[string]string, instances*len(values))
 	options := []fx.Option{fx.NopLogger}
-	for i := range 6 {
-		name := fmt.Sprintf("confxbench%d", i)
-		for variable, value := range map[string]string{
-			"HOST": "localhost", "DATABASE": "test",
-			"USER": "app", "PASSWORD": "benchmark-secret", "APP_NAME": "worker",
-			"BROKERS": `["a:9092","b:9092","c:9092"]`, "LABELS": `{"env":"test","team":"core"}`,
-			"POOL_MAX_CONNS": "20", "POOL_MIN_CONNS": "2", "POOL_MIN_IDLE_CONNS": "1",
-			"POOL_MAX_CONN_LIFETIME": "1h", "POOL_MAX_CONN_IDLE_TIME": "5m", "POOL_HEALTH_PERIOD": "30s",
-		} {
+	for i := range instances {
+		for variable, value := range values {
 			env[fmt.Sprintf("CONFXBENCH%d_%s", i, variable)] = value
 		}
 
-		options = append(options, confx.ProvideNamed[benchConfig](name))
+		options = append(options, confx.ProvideNamed[benchConfig](fmt.Sprintf("confxbench%d", i)))
 	}
 
-	options = append(options, confx.Module(confmaker.WithEnv(env)))
+	options = append(
+		options,
+		confx.Module,
+		confx.Options(confmaker.WithEnv(env)),
+	)
 
 	b.ReportAllocs()
 	for b.Loop() {
-		if err := fx.New(options...).Err(); err != nil {
+		if err := fx.New(
+			options...,
+		).Err(); err != nil {
 			b.Fatal(err)
 		}
 	}
