@@ -32,27 +32,36 @@ type namedConfig struct {
 
 func (*loaderConfig) SetDefaults() { loaderDefaultCalls.Add(1) }
 
-func TestProvideWithoutModuleFailsTheStart(t *testing.T) {
+func TestProvideWithoutModuleFailsAppConstruction(t *testing.T) {
 	t.Parallel()
 
-	cases := map[string]fx.Option{
-		"with options": ProvideWithOptions[loaderConfig]("confxloader", confmaker.WithPrefix("CUSTOM_")),
-		"unused":       Provide[loaderConfig]("confxloader"),
-		"consumed": fx.Options(
-			Provide[loaderConfig]("confxloader"),
+	tests := []struct {
+		name   string
+		option fx.Option
+	}{
+		{
+			name:   "with options",
+			option: ProvideWithOptions[loaderConfig]("confxloader", confmaker.WithPrefix("CUSTOM_")),
+		},
+		{name: "unused", option: Provide[loaderConfig]("confxloader")},
+		{
+			name: "consumed",
+			option: fx.Options(
+				Provide[loaderConfig]("confxloader"),
 
-			fx.Invoke(
-				func(loaderConfig) {},
+				fx.Invoke(
+					func(loaderConfig) {},
+				),
 			),
-		),
-		"named": ProvideNamed[loaderConfig]("confxloader"),
+		},
+		{name: "named", option: ProvideNamed[loaderConfig]("confxloader")},
 	}
 
-	for name, option := range cases {
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			err := fx.New(
 				fx.NopLogger,
-				option,
+				tt.option,
 			).Err()
 			if err == nil || !strings.Contains(err.Error(), `config confx.loaderConfig requires a loader module`) {
 				t.Fatalf("got %v", err)
@@ -97,7 +106,7 @@ func TestModuleReportsDeclaredFields(t *testing.T) {
 		),
 	).Err()
 	if err == nil {
-		t.Fatal("expected the start to fail")
+		t.Fatal("expected app construction to fail")
 	}
 
 	for _, want := range []string{
@@ -117,9 +126,7 @@ func TestModuleReportDoesNotDependOnRegistrationOrder(t *testing.T) {
 		"CONFXOTHER_PORT": "eighty",
 	}
 
-	var reports []string
-
-	for _, options := range [][]fx.Option{
+	tests := [][]fx.Option{
 		{
 			Module,
 			Options(confmaker.WithEnv(env)),
@@ -135,12 +142,16 @@ func TestModuleReportDoesNotDependOnRegistrationOrder(t *testing.T) {
 			Module,
 			Options(confmaker.WithEnv(env)),
 		},
-	} {
+	}
+
+	var reports []string
+
+	for _, tt := range tests {
 		err := fx.New(
-			append([]fx.Option{fx.NopLogger}, options...)...,
+			append([]fx.Option{fx.NopLogger}, tt...)...,
 		).Err()
 		if err == nil {
-			t.Fatal("expected the start to fail")
+			t.Fatal("expected app construction to fail")
 		}
 
 		msg := err.Error()
@@ -181,7 +192,7 @@ func TestModuleLoadsOnceForEveryConsumer(t *testing.T) {
 	assert.EqualValues(t, 1, loaderDefaultCalls.Load())
 }
 
-func TestModuleRegisteredTwiceFailsTheStart(t *testing.T) {
+func TestDuplicateModuleFailsAppConstruction(t *testing.T) {
 	t.Parallel()
 
 	env := map[string]string{
@@ -211,6 +222,7 @@ func TestProvideNamedTagsInstance(t *testing.T) {
 
 	type configs struct {
 		fx.In
+
 		Primary namedConfig
 		Replica namedConfig `name:"replica"`
 		Custom  namedConfig `name:"custom"`

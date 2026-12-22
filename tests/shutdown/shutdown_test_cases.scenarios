@@ -48,7 +48,22 @@ Feature: Retrying a shutdown request after Shutdown returns an error
   Scenario: Concurrent rules keep independent pending failures
     Given three rules request shutdown concurrently
     When two deliveries fail and the remaining request succeeds
-    Then errors.Is identifies all three outages and both pending delivery errors regardless of request order
+    Then errors.Is identifies all three outages and both pending delivery errors
+
+  # TestShutdownFailureOrder
+  Scenario Outline: The result retains all outages and pending errors for each delivery order
+    Given primary, replica and cache each have an independent outage
+    When requests arrive in the order <order> and only the third delivery succeeds
+    Then errors.Is identifies all three outages and both pending delivery errors
+
+    Examples:
+      | order                 |
+      | primary replica cache |
+      | primary cache replica |
+      | replica primary cache |
+      | replica cache primary |
+      | cache primary replica |
+      | cache replica primary |
 
   # TestShutdownNativePartialDelivery
   Scenario: A different rule succeeds after a partial Fx broadcast

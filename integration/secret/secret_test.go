@@ -52,6 +52,20 @@ func (c *collectionConfig) SetDefaults() { c.Items = []credential{{Token: 123456
 
 func (c *config) SetDefaults() { c.Token = secret.New(privateDefault) }
 
+func requireRedactedDefaults(t *testing.T, manifest confmaker.ManifestResult, count int, key string) {
+	t.Helper()
+
+	require.Equal(t, count, len(manifest.Configs))
+	for _, registration := range manifest.Configs {
+		require.Equal(t, 1, len(registration.Variables))
+		field := registration.Variables[0]
+		require.Equal(t, key, field.Name)
+		require.True(t, field.Secret)
+		require.Equal(t, confmaker.DefaultRedacted, field.Default.State)
+		require.True(t, field.Default.Text == "", "redacted default contains text")
+	}
+}
+
 func TestSecretInBothRegistrationModes(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -90,10 +104,7 @@ func TestSecretInBothRegistrationModes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				variable := manifest.Configs[0].Variables[0]
-				if !variable.Secret || variable.Default.State != confmaker.DefaultRedacted {
-					t.Fatal("secret default not redacted")
-				}
+				requireRedactedDefaults(t, manifest, 1, "APP_TOKEN")
 				var out bytes.Buffer
 
 				if err := confexport.WriteJSON(&out, manifest); err != nil {
@@ -194,10 +205,7 @@ func TestDescribeSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := result.Configs[0].Variables[0]
-	if !v.Secret || v.Default.State != confmaker.DefaultRedacted {
-		t.Fatal("expected redacted default")
-	}
+	requireRedactedDefaults(t, result, 1, "APP_TOKEN")
 }
 
 func TestSharedSecretExports(t *testing.T) {
@@ -265,14 +273,7 @@ func TestSharedSecretExports(t *testing.T) {
 			)
 			manifest, err := app.Manifest(confmaker.IncludeDefaults())
 			require.NoError(t, err)
-			require.Len(t, manifest.Configs, tt.count)
-			for _, registration := range manifest.Configs {
-				require.Len(t, registration.Variables, 1)
-				field := registration.Variables[0]
-				require.Equal(t, "TOKEN", field.Name)
-				require.True(t, field.Secret)
-				require.Equal(t, confmaker.DefaultRedacted, field.Default.State)
-			}
+			requireRedactedDefaults(t, manifest, tt.count, "TOKEN")
 			for _, format := range []string{"env", "markdown", "json"} {
 				var out bytes.Buffer
 
@@ -280,8 +281,8 @@ func TestSharedSecretExports(t *testing.T) {
 				isHandled, err := confcli.Describe(app, args, &out, confmaker.IncludeDefaults())
 				require.NoError(t, err)
 				require.True(t, isHandled)
-				require.Contains(t, out.String(), "TOKEN")
-				require.NotContains(t, out.String(), privateDefault)
+				require.True(t, strings.Contains(out.String(), "TOKEN"), "description omitted TOKEN")
+				require.False(t, strings.Contains(out.String(), privateDefault), "private default exposed")
 			}
 		})
 	}
@@ -292,11 +293,7 @@ func TestSensitiveCollection(t *testing.T) {
 		confx.Provide[collectionConfig](),
 	).Manifest(confmaker.IncludeDefaults())
 	require.NoError(t, err)
-	require.Len(t, manifest.Configs, 1)
-	require.Len(t, manifest.Configs[0].Variables, 1)
-	field := manifest.Configs[0].Variables[0]
-	require.True(t, field.Secret)
-	require.Equal(t, confmaker.DefaultRedacted, field.Default.State)
+	requireRedactedDefaults(t, manifest, 1, "ITEMS")
 
 	tests := []struct {
 		name       string

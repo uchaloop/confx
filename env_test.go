@@ -91,12 +91,7 @@ func TestDiagnosticsBeforeFxStartup(t *testing.T) {
 				registration,
 			)
 			if (app.Err() == nil) != tt.isValid || callbackCalls != 1 {
-				t.Fatal(
-					tt.isExternal,
-					tt.isValid,
-					app.Err(),
-					callbackCalls,
-				)
+				t.Fatal(tt.isExternal, tt.isValid, app.Err(), callbackCalls)
 			}
 			expectedStatus := confmaker.LoadFailed
 			if tt.isValid {
@@ -106,7 +101,6 @@ func TestDiagnosticsBeforeFxStartup(t *testing.T) {
 			requireAppVariable(t, captured, expectedStatus, "Host", "APP_HOST")
 		})
 	}
-
 }
 
 func TestDiagnosticsWhenFxDoesNotLoad(t *testing.T) {

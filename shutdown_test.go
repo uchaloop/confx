@@ -454,26 +454,69 @@ func TestStopWaitsForAvailabilityWatcher(t *testing.T) {
 	}
 }
 
+func TestSerializedShutdowner(t *testing.T) {
+	errShutdown := errors.New("shutdown failed")
+	tests := []struct {
+		name   string
+		option fx.ShutdownOption
+		err    error
+	}{
+		{name: "success", option: fx.ExitCode(7)},
+		{name: "failure", option: fx.ExitCode(9), err: errShutdown},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var client serializedShutdowner
+
+			calls := 0
+			client.base = shutdownFunc(func(opts ...fx.ShutdownOption) error {
+				calls++
+				if client.mu.TryLock() {
+					client.mu.Unlock()
+					t.Fatal("shutdown mutex is unlocked during delivery")
+				}
+				require.Equal(t, []fx.ShutdownOption{tt.option}, opts)
+
+				return tt.err
+			})
+			err := client.Shutdown(tt.option)
+			require.True(t, client.mu.TryLock(), "shutdown mutex was not released")
+			client.mu.Unlock()
+			require.Equal(t, 1, calls)
+			require.ErrorIs(t, err, tt.err)
+		})
+	}
+}
+
 func TestShutdownModuleSerializesDirectCalls(t *testing.T) {
 	firstOption, secondOption := fx.ExitCode(7), fx.ExitCode(9)
 	errShutdown := errors.New("second shutdown failed")
-	entered := make(chan []fx.ShutdownOption, 2)
-	release := make(chan struct{})
-	var unblock sync.Once
 
-	defer unblock.Do(func() { close(release) })
+	var (
+		active atomic.Int32
+		calls  sync.WaitGroup
+		client fx.Shutdowner
+	)
+
+	delivered := make(chan []fx.ShutdownOption, 2)
 	base := shutdownFunc(func(opts ...fx.ShutdownOption) error {
-		entered <- opts
-		if len(opts) == 1 && opts[0] == firstOption {
-			<-release
+		if active.Add(1) != 1 {
+			t.Error("overlapping shutdown calls")
+		}
+		defer active.Add(-1)
 
+		select {
+		case delivered <- opts:
+		default:
+			t.Error("unexpected extra delivery")
+		}
+		if len(opts) == 1 && opts[0] == firstOption {
 			return nil
 		}
 
 		return errShutdown
 	})
-
-	var client fx.Shutdowner
 
 	app := fx.New(
 		fx.NopLogger,
@@ -493,22 +536,29 @@ func TestShutdownModuleSerializesDirectCalls(t *testing.T) {
 		),
 	)
 	require.NoError(t, app.Err())
-	first, second := make(chan error, 1), make(chan error, 1)
-	go func() { first <- client.Shutdown(firstOption) }()
-	require.Equal(t, []fx.ShutdownOption{firstOption}, <-entered)
-	started := make(chan struct{})
-	go func() { close(started); second <- client.Shutdown(secondOption) }()
-	<-started
-	select {
-	case opts := <-entered:
-		t.Fatalf("overlapping shutdown: %v", opts)
-	case <-time.After(25 * time.Millisecond):
-	}
+	require.IsType(t, &serializedShutdowner{}, client)
 
-	unblock.Do(func() { close(release) })
-	require.NoError(t, <-first)
-	require.ErrorIs(t, <-second, errShutdown)
-	require.Equal(t, []fx.ShutdownOption{secondOption}, <-entered)
+	var first, second error
+
+	start := make(chan struct{})
+	calls.Go(func() {
+		<-start
+		first = client.Shutdown(firstOption)
+	})
+	calls.Go(func() {
+		<-start
+		second = client.Shutdown(secondOption)
+	})
+	close(start)
+	calls.Wait()
+	require.NoError(t, first)
+	require.ErrorIs(t, second, errShutdown)
+	require.Len(t, delivered, 2)
+	require.ElementsMatch(
+		t,
+		[][]fx.ShutdownOption{{firstOption}, {secondOption}},
+		[][]fx.ShutdownOption{<-delivered, <-delivered},
+	)
 }
 
 func TestShutdownRunRetry(t *testing.T) {
@@ -530,8 +580,10 @@ func TestShutdownRunRetry(t *testing.T) {
 	for range 2 {
 		run.request(rule, errDown)
 	}
-	require.ErrorIs(t, *run.result.Load(), errDown)
-	require.NotErrorIs(t, *run.result.Load(), errAttempt)
+	result := run.result.Load()
+	require.NotNil(t, result)
+	require.ErrorIs(t, *result, errDown)
+	require.NotErrorIs(t, *result, errAttempt)
 	if calls != 2 {
 		t.Fatalf("shutdown calls = %d, want 2", calls)
 	}
@@ -718,6 +770,49 @@ func TestShutdownDeadlinePreservesErrors(t *testing.T) {
 }
 
 func TestShutdownConcurrentFailures(t *testing.T) {
+	checkShutdownFailures(t, func(run *shutdownRun, rules []shutdownRule, causes []error) {
+		start := make(chan struct{})
+
+		var wg sync.WaitGroup
+
+		for i, cause := range causes {
+			wg.Go(func() {
+				<-start
+				run.request(&rules[i], cause)
+			})
+		}
+		close(start)
+		wg.Wait()
+	})
+}
+
+func TestShutdownFailureOrder(t *testing.T) {
+	tests := []struct {
+		name  string
+		order [3]int
+	}{
+		{name: "primary replica cache", order: [3]int{0, 1, 2}},
+		{name: "primary cache replica", order: [3]int{0, 2, 1}},
+		{name: "replica primary cache", order: [3]int{1, 0, 2}},
+		{name: "replica cache primary", order: [3]int{1, 2, 0}},
+		{name: "cache primary replica", order: [3]int{2, 0, 1}},
+		{name: "cache replica primary", order: [3]int{2, 1, 0}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			checkShutdownFailures(t, func(run *shutdownRun, rules []shutdownRule, causes []error) {
+				for _, i := range tt.order {
+					run.request(&rules[i], causes[i])
+				}
+			})
+		})
+	}
+}
+
+func checkShutdownFailures(t *testing.T, request func(*shutdownRun, []shutdownRule, []error)) {
+	t.Helper()
+
 	causes := []error{errors.New("primary"), errors.New("replica"), errors.New("cache")}
 	failures := []error{errors.New("first delivery"), errors.New("second delivery")}
 	calls := 0
@@ -729,22 +824,11 @@ func TestShutdownConcurrentFailures(t *testing.T) {
 
 		return nil
 	}))
-	start := make(chan struct{})
-	rules := make([]shutdownRule, len(causes))
-
-	var wg sync.WaitGroup
-
-	for i, cause := range causes {
-		wg.Go(func() {
-			<-start
-			run.request(&rules[i], cause)
-		})
-	}
-	close(start)
-	wg.Wait()
-
+	request(run, make([]shutdownRule, len(causes)), causes)
 	require.Equal(t, len(causes), calls)
-	err := *run.result.Load()
+	result := run.result.Load()
+	require.NotNil(t, result)
+	err := *result
 	for _, cause := range causes {
 		require.ErrorIs(t, err, cause)
 	}
@@ -787,8 +871,10 @@ func TestShutdownNativePartialDelivery(t *testing.T) {
 	require.Equal(t, 1, (<-first).ExitCode)
 	require.Len(t, second, 1)
 	require.Equal(t, 1, (<-second).ExitCode)
-	require.ErrorIs(t, *run.result.Load(), pending)
-	require.ErrorIs(t, *run.result.Load(), errReplica)
+	result := run.result.Load()
+	require.NotNil(t, result)
+	require.ErrorIs(t, *result, pending)
+	require.ErrorIs(t, *result, errReplica)
 }
 
 func TestShutdownPendingDuringRequest(t *testing.T) {
@@ -824,9 +910,11 @@ func TestShutdownPendingDuringRequest(t *testing.T) {
 		close(release)
 		<-run.done
 		require.ErrorIs(t, err, context.DeadlineExceeded)
+		result := run.result.Load()
+		require.NotNil(t, result)
 		for _, cause := range []error{errPrimary, errReplica, errDelivery} {
 			require.ErrorIs(t, err, cause)
-			require.ErrorIs(t, *run.result.Load(), cause)
+			require.ErrorIs(t, *result, cause)
 		}
 	})
 }

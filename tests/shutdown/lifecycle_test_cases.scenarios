@@ -87,11 +87,21 @@ Feature: The Fx lifecycle of ShutdownModule and ShutdownOnUnavailable
       | the source exits before the Start deadline          | a second watcher starts and can request shutdown                 |
       | the source remains blocked until the Start deadline | Start returns DeadlineExceeded without starting a second watcher |
 
+  # TestSerializedShutdowner
+  Scenario Outline: Each shutdown delivery holds the shared mutex until the handler returns
+    Given a serialized shutdowner with a handler returning <result>
+    When Shutdown receives exit code <code>
+    Then the handler runs once with that option and cannot acquire the mutex with TryLock
+    And after Shutdown returns the mutex can be acquired and the caller receives <result>
+
+    Examples:
+      | code | result         |
+      | 7    | nil            |
+      | 9    | sentinel error |
+
   # TestShutdownModuleSerializesDirectCalls
-  Scenario: ShutdownModule serializes direct Shutdowner calls and preserves their results
-    Given two clients have received the decorated fx.Shutdowner and the underlying handler is blocking the first call
-    When the second client calls Shutdown before the first call completes
-    Then the second call waits to enter the underlying handler
-    When the first call is released
-    Then both requests reach the underlying handler with their respective options
-    And the client whose call returned the sentinel error can identify it with errors.Is
+  Scenario: Concurrent requests through an Fx client keep their own options and results
+    Given ShutdownModule supplies one decorated fx.Shutdowner to a consumer
+    When two goroutines call Shutdown with exit codes 7 and 9 from a common start signal
+    Then the handler observes no overlapping calls and receives both options exactly once in either order
+    And the call with code 7 succeeds and the call with code 9 returns the sentinel error

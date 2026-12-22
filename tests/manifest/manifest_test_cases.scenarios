@@ -45,7 +45,8 @@ Feature: Building an offline manifest of declared registrations with Composition
   Scenario: IncludeDefaults redacts a secret default value
     Given a registration contains a secret APP_TOKEN with a default value
     When the application requests Manifest with IncludeDefaults
-    Then APP_TOKEN is marked secret and its default state is DefaultRedacted
+    Then APP_TOKEN is the only variable in the only registration and is marked secret
+    And its default state is DefaultRedacted and its default text is empty
 
   # TestManifestDoesNotValidateLoadOnlyOptions
   Scenario: A declaration can be described independently of the application's loader options
