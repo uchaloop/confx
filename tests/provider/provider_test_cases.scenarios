@@ -1,6 +1,6 @@
 Feature: Registering configs with Module, Provide, ProvideWithOptions, and ProvideNamed
 
-  # TestDefaultPrefixProviders, TestProvidePrefixOverridePreservesInstanceName, TestProvideNamedTagsInstance
+  # TestDefaultPrefixProviders
   Scenario Outline: Registration name, resolved ENV key, and Fx tag are independent
     Given the Host field has the tag env:"SERVICE_HOST,required"
     And Module receives distinct values for the base, derived, and overridden keys through WithEnv
@@ -19,31 +19,46 @@ Feature: Registering configs with Module, Provide, ProvideWithOptions, and Provi
       | ProvideNamed("replica", WithPrefix("CUSTOM_")) | replica | CUSTOM_SERVICE_HOST  | name:"replica" |
       | ProvideNamed("replica", WithPrefix(""))        | replica | SERVICE_HOST         | name:"replica" |
 
+  # TestProvidePrefixOverridePreservesInstanceName
+  Scenario: A custom prefix preserves the instance name in diagnostics
+    Given CUSTOM_HOST is db and a diagnostic handler captures the load report
+    When ProvideWithOptions registers primary with the prefix CUSTOM_
+    Then the untagged consumer receives db
+    And the report contains one registration named primary with one variable CUSTOM_HOST
+
+  # TestProvideNamedTagsInstance
+  Scenario: Named and untagged consumers receive distinct instances of the same type
+    Given CONFXDEFAULT_HOST, CONFXREPLICA_SERVICE_HOST and CONFXCUSTOM_HOST contain primary, replica and custom
+    When Provide and two ProvideNamed registrations supply one Fx consumer
+    Then the untagged field receives primary and the replica and custom fields receive their respective values
+
   # TestNamedENVRegistrations
   Scenario Outline: Two named instances of one type resolve shared fields according to their registration options
     Given primary and replica have fields tagged VALUE and COMMON,shared
     And the environment contains distinct values for PRIMARY_VALUE, REPLICA_VALUE, PRIMARY_COMMON, REPLICA_COMMON, and COMMON
-    When both instances are provided through ProvideNamed <mode>
+    When both instances are provided through <registration> <mode>
     Then each named consumer gets its own instance's VALUE
     And the COMMON values for primary and replica come from <sources>, respectively
 
     Examples:
-      | mode                       | sources                           |
-      | with WithSharedFields()    | COMMON and COMMON                 |
-      | without WithSharedFields() | PRIMARY_COMMON and REPLICA_COMMON |
+      | registration                   | mode                       | sources                           |
+      | ProvideNamed                   | with WithSharedFields()    | COMMON and COMMON                 |
+      | ProvideNamed                   | without WithSharedFields() | PRIMARY_COMMON and REPLICA_COMMON |
+      | FromLoader and FromHandleNamed | with WithSharedFields()    | COMMON and COMMON                 |
 
-  # TestProvideWithoutModuleFailsTheStart, TestModuleRegisteredTwiceFailsTheStart
+  # TestProvideWithoutModuleFailsAppConstruction, TestDuplicateModuleFailsAppConstruction
   Scenario Outline: fx.New reports loader wiring errors
-    Given <provider> is declared with a valid name and no application consumer
+    Given <provider> is declared with a valid name and the application consumer is <consumer>
     When the app includes <count> instances of Module
     Then fx.App.Err identifies <cause>
 
     Examples:
-      | provider           | count | cause                   |
-      | Provide            | 0     | a missing loader module |
-      | ProvideNamed       | 0     | a missing loader module |
-      | ProvideWithOptions | 0     | a missing loader module |
-      | Provide            | 2     | a duplicate Fx provider |
+      | provider           | consumer | count | cause                   |
+      | Provide            | absent   | 0     | a missing loader module |
+      | Provide            | present  | 0     | a missing loader module |
+      | ProvideNamed       | absent   | 0     | a missing loader module |
+      | ProvideWithOptions | absent   | 0     | a missing loader module |
+      | Provide            | absent   | 2     | a duplicate Fx provider |
 
   # TestModuleChecksAnUnusedConfig, TestDefaultPrefixUnusedConfigLoads
   Scenario: App construction validates registrations without consumers
@@ -54,7 +69,7 @@ Feature: Registering configs with Module, Provide, ProvideWithOptions, and Provi
   # TestModuleReportsDeclaredFields, TestModuleReportDoesNotDependOnRegistrationOrder
   Scenario: Errors from multiple configs appear together in a stable order
     Given one config is missing its required HOST and another has text instead of a number in PORT
-    When Fx builds the graph with the options in their original and reversed order
+    When Fx builds the graph first in declaration order and then with reversed registrations and an early Invoke
     Then both loader errors identify the two resolved keys in the same order
 
   # TestModuleLoadsOnceForEveryConsumer
